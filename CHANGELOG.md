@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.3.41] - 2026-12-20
+
+### Fixed
+
+- **HS300 connect after Discover:** when Discover reports the HS300 as a
+  plug, the plugin now converts it to a strip parent on the same TCP
+  session Discover already opened. Previously the replacement strip
+  opened a second connection to port 9999, the HS300 refused it, and
+  the strip stayed disconnected.
+
 ## [3.3.40] - 2026-12-20
 
 ### Fixed

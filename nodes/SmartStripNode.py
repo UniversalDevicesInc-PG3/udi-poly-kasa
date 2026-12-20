@@ -57,17 +57,53 @@ class SmartStripNode(SmartDeviceNode):
             self.update()
             self.add_children()
 
-    def _normalize_strip_dev(self):
-        """Ensure the live python-kasa object is a strip parent device."""
+    def _needs_strip_replace(self):
+        """True when Discover handed this strip node a non-strip parent."""
         if self.dev is None:
-            return
+            return False
         # IotStrip sets DeviceType.Strip in __init__, before update(). Check
         # that first so a freshly constructed SmartStrip is not asked for
         # model/children, which raises "You need to await update()".
         if self._is_parent_strip_device():
-            return
+            return False
         if not self.controller._dev_is_strip_parent(self.dev):
             self._log_invalid_strip_dev_once()
+            return False
+        return True
+
+    def _strip_from_existing_dev(self, old):
+        """Build a strip that keeps the Discover TCP session when possible.
+
+        HS300 allows one XOR connection on port 9999. Replacing the updated
+        Plug with ``SmartStrip(host)`` opens a second session and the strip
+        refuses it with connection refused.
+        """
+        protocol = getattr(old, 'protocol', None)
+        if protocol is not None:
+            try:
+                return SmartStrip(self.host, protocol=protocol), True
+            except TypeError:
+                LOGGER.debug(
+                    '%s SmartStrip() rejected protocol reuse for %s',
+                    self.pfx,
+                    self.host,
+                )
+        return self.newdev(), False
+
+    @staticmethod
+    def _detach_dev_protocol(dev):
+        """Stop the abandoned Discover device from closing a reused session."""
+        async def _noop_disconnect():
+            return None
+
+        try:
+            dev.disconnect = _noop_disconnect
+        except Exception:
+            pass
+
+    def _normalize_strip_dev(self):
+        """Ensure the live python-kasa object is a strip parent device."""
+        if not self._needs_strip_replace():
             return
         LOGGER.debug(
             '%s replacing %s with SmartStrip for %s',
@@ -75,14 +111,40 @@ class SmartStripNode(SmartDeviceNode):
             getattr(self.dev, 'device_type', None),
             self.host,
         )
-        self.dev = self.newdev()
+        replacement, reused = self._strip_from_existing_dev(self.dev)
+        if reused:
+            self._detach_dev_protocol(self.dev)
+        self.dev = replacement
+
+    async def _normalize_strip_dev_a(self):
+        """Replace a Discover Plug with a strip, keeping the live session."""
+        if not self._needs_strip_replace():
+            return
+        old = self.dev
+        LOGGER.debug(
+            '%s replacing %s with SmartStrip for %s',
+            self.pfx,
+            getattr(old, 'device_type', None),
+            self.host,
+        )
+        replacement, reused = self._strip_from_existing_dev(old)
+        if reused:
+            LOGGER.debug(
+                '%s reusing Discover session for SmartStrip %s',
+                self.pfx,
+                self.host,
+            )
+            self._detach_dev_protocol(old)
+        else:
+            await self.controller._close_device_quietly(old)
+        self.dev = replacement
 
     async def connect_a(self):
-        self._normalize_strip_dev()
+        await self._normalize_strip_dev_a()
         return await super().connect_a()
 
     async def update_a(self):
-        self._normalize_strip_dev()
+        await self._normalize_strip_dev_a()
         return await super().update_a()
 
     def query(self):
