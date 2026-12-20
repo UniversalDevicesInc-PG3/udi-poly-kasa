@@ -164,3 +164,10 @@ When a hub-deferred camera has no known LAN IP (`camera_host`), hub **short poll
 
 Hub-paired cameras should **not** be added twice (standalone + hub child). If you previously had standalone camera nodes, delete them in IoX and run Discover after the hub is online.
 
+**Troubleshooting startup and strip notices**
+
+| Symptom | Likely cause | What to try |
+|--------|----------------|-------------|
+| Notice **Configuration handlers did not finish loading in time; discover was skipped** after a restart where Discover ran | An earlier timeout notice was stored, and a later notice write put it back | Update to this version and restart the Node Server. The notice is posted only when configuration handlers actually time out. |
+| HS300 notice **You need to await update() to access the data** and the strip stays disconnected | Discover reported the HS300 as a plug; the plugin then queried the replacement strip before updating it | Update to this version and restart the Node Server. The strip is updated before model and outlet data are read. |
+

@@ -95,7 +95,6 @@ class Controller(Node):
         self.discover_done = False
         self.in_long_poll  = False
         self.credential_error = False
-        self.Notices         = Custom(self.poly, 'notices')
         self.Parameters      = SafeCustom(self.poly, 'customparams')
         self.handler_params_st = None
         self.Data            = Custom(self.poly, 'customdata')
@@ -310,7 +309,7 @@ class Controller(Node):
         self._install_exception_hooks()
         self._start_heartbeat_log()
         self.update_profile()
-        self.Notices.clear()
+        self._clear_session_notices()
         try:
             self.Data.delete('_strip_cleanup')
         except KeyError:
@@ -380,6 +379,8 @@ class Controller(Node):
                 'discover was skipped. Restart the node server or check PG3 logs.'
             )
         else:
+            # getAll can reload a stored startup notice after the start() clear.
+            self._drop_startup_notice()
             self._ensure_credentials()
             try:
                 self._purge_stale_misnamed_strip_cfg()
@@ -433,6 +434,7 @@ class Controller(Node):
                 self.cleanup_corrupt_strip_nodes()
             except Exception:
                 LOGGER.error('cleanup_corrupt_strip_nodes failed', exc_info=True)
+            self._drop_startup_notice()
         self.ready = True
         LOGGER.info(f'exit {self.name}')
 
@@ -1772,7 +1774,12 @@ class Controller(Node):
         return self.remove_device_node(address, wait_for_pg3=True)
 
     def _dev_model(self, dev):
-        return str(getattr(dev, 'model', None) or '')
+        if dev is None:
+            return ''
+        try:
+            return str(getattr(dev, 'model', None) or '')
+        except Exception:
+            return ''
 
     def _dev_is_strip_parent(self, dev):
         return dev_is_strip_parent(dev)
@@ -2504,7 +2511,7 @@ class Controller(Node):
             f"rebuilding it as SmartStrip {{model}}."
         )
         key = self._strip_cleanup_notice_key(host)
-        self.Notices[key] = f"[{timestamp}] [cleanup] {body}"
+        self.poly.Notices[key] = f"[{timestamp}] [cleanup] {body}"
         self._strip_cleanup_notified.add(host)
         LOGGER.warning(
             "Posted strip cleanup notice for %s (%s), %s outlet(s) removed",
@@ -2526,6 +2533,19 @@ class Controller(Node):
     # transient socket errors) round-trip through the udi_interface MQTT
     # Notices channel each poll, generating tens of DEBUG lines per write.
     _NOTICE_WRITE_COOLDOWN_SECS = 60
+
+    def _clear_session_notices(self):
+        """Wipe stored notices on this start. Use poly.Notices only."""
+        try:
+            self.poly.Notices.clear()
+        except Exception:
+            LOGGER.error('clearing notices failed', exc_info=True)
+
+    def _drop_startup_notice(self):
+        try:
+            self.poly.Notices.delete('startup')
+        except Exception:
+            LOGGER.debug('unable to drop startup notice', exc_info=True)
 
     def _notice_body_from_value(self, value):
         try:

@@ -147,6 +147,8 @@ Non-dimmable plugs and strip outlets report **State** as On/Off (not a percentag
 
 **On** and **Off** on a strip outlet (KP400, HS300, and similar) control only that outlet. **On** and **Off** on the parent strip node apply to every outlet.
 
+Discover can report an HS300 as a plug. The plugin converts that device to a strip parent and updates it before reading outlet data, so the strip can connect on startup. A restart also clears a leftover **Configuration handlers did not finish loading** notice once configuration has loaded and Discover has run.
+
 ## Kasa Controller
 
 This is the main node created by this nodeserver and manages the devices.

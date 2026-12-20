@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.3.40] - 2026-12-20
+
+### Fixed
+
+- **Stale startup notice:** a restart no longer leaves **Configuration
+  handlers did not finish loading in time; discover was skipped** on the
+  Polyglot notices page after Discover has already run. Startup now clears
+  the same notices object the rest of the plugin writes, and drops that
+  leftover startup text after configuration handlers load.
+- **HS300 connect after Discover:** an HS300 that Discover reports as a
+  plug is converted to a strip device and then updated before the plugin
+  reads its model. Previously the new strip object was queried too early,
+  connect failed with **You need to await update() to access the data**,
+  and the strip stayed disconnected.
+
 ## [3.3.39] - 2026-12-20
 
 ### Fixed
