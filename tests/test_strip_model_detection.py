@@ -82,6 +82,25 @@ def test_sys_info_kasa_exception_returns_false():
     assert not dev_has_strip_children(_RaisingDev())
 
 
+def test_unupdated_model_kasa_exception_is_not_strip_parent():
+    class _RaisingDev:
+        device_type = 'DeviceType.Strip'
+
+        @property
+        def model(self):
+            raise KasaException('You need to await update() to access the data')
+
+        @property
+        def children(self):
+            raise KasaException('You need to await update() to access the data')
+
+        @property
+        def sys_info(self):
+            raise KasaException('You need to await update() to access the data')
+
+    assert not dev_is_strip_parent(_RaisingDev())
+
+
 def test_node_matches_cfg_type_strip_plug():
     ctrl = _controller()
     node = MagicMock()

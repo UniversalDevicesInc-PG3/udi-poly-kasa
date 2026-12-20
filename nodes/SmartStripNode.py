@@ -61,10 +61,13 @@ class SmartStripNode(SmartDeviceNode):
         """Ensure the live python-kasa object is a strip parent device."""
         if self.dev is None:
             return
+        # IotStrip sets DeviceType.Strip in __init__, before update(). Check
+        # that first so a freshly constructed SmartStrip is not asked for
+        # model/children, which raises "You need to await update()".
+        if self._is_parent_strip_device():
+            return
         if not self.controller._dev_is_strip_parent(self.dev):
             self._log_invalid_strip_dev_once()
-            return
-        if self._is_parent_strip_device():
             return
         LOGGER.debug(
             '%s replacing %s with SmartStrip for %s',

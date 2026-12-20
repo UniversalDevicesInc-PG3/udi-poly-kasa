@@ -53,6 +53,14 @@ def is_multi_outlet_strip_model(model):
     return normalize_model(model) in MULTI_OUTLET_STRIP_MODELS
 
 
+def _dev_attr(dev, name):
+    """Read a device attribute; un-updated IotDevice properties raise KasaException."""
+    try:
+        return getattr(dev, name, None)
+    except KasaException:
+        return None
+
+
 def dev_is_strip_parent(dev):
     """True when the live kasa device is a multi-outlet strip parent."""
     if dev is None:
@@ -61,7 +69,7 @@ def dev_is_strip_parent(dev):
         return False
     if dev_has_strip_children(dev):
         return True
-    if is_multi_outlet_strip_model(getattr(dev, 'model', None)):
+    if is_multi_outlet_strip_model(_dev_attr(dev, 'model')):
         return True
     return False
 
