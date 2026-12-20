@@ -83,6 +83,27 @@ class SmartStripPlugNode(SmartDeviceNode):
         if set_energy:
             await self._set_energy_a()
 
+    def _sync_parent_st(self):
+        """Parent State follows the outlets. Do not command the parent device.
+
+        python-kasa strip `turn_on()` turns every outlet on. A child On used
+        to schedule the parent's `set_on_a()`, so one outlet On switched the
+        sibling on as well. Off only refreshed parent State, which is why
+        Off stayed per-outlet.
+        """
+        primary = self.primary_node
+        if primary is None or not hasattr(primary, 'set_st_from_children'):
+            return
+        primary.set_st_from_children()
+
+    async def set_on_a(self):
+        await super().set_on_a()
+        self._sync_parent_st()
+
+    async def set_off_a(self):
+        await super().set_off_a()
+        self._sync_parent_st()
+
     # The q versions are called by the parent
     def q_set_on(self):
         LOGGER.debug(f'enter: {self.dev}')
@@ -97,13 +118,11 @@ class SmartStripPlugNode(SmartDeviceNode):
     def cmd_set_on(self,command):
         LOGGER.debug(f'enter: {self.dev}')
         super().cmd_set_on(command)
-        self.primary_node._schedule(self.primary_node.set_on_a())
         LOGGER.debug(f'exit: {self.dev}')
 
     def cmd_set_off(self,command):
         LOGGER.debug(f'enter: {self.dev}')
         super().cmd_set_off(command)
-        self.primary_node.set_st_from_children()
         LOGGER.debug(f'exit: {self.dev}')
 
     def is_connected(self):

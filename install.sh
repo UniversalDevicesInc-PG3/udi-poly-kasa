@@ -30,10 +30,17 @@ install_nested_python_kasa() {
     echo "Updating nested python-kasa ($PYTHON_KASA_BRANCH)..."
     git -C python-kasa remote set-url origin "$PYTHON_KASA_REPO" 2>/dev/null || true
     # Explicit refspec: --single-branch clones only track one origin/* ref.
-    git -C python-kasa fetch --depth 1 origin \
-      "+refs/heads/${PYTHON_KASA_BRANCH}:refs/remotes/origin/${PYTHON_KASA_BRANCH}"
-    git -C python-kasa checkout -B "$PYTHON_KASA_BRANCH" \
-      "origin/${PYTHON_KASA_BRANCH}"
+    # -f discards local edits in this disposable checkout. If that still
+    # fails, replace the tree (same recovery as dev_python_kasa_bootstrap).
+    if ! git -C python-kasa fetch --depth 1 origin \
+      "+refs/heads/${PYTHON_KASA_BRANCH}:refs/remotes/origin/${PYTHON_KASA_BRANCH}" \
+      || ! git -C python-kasa checkout -f -B "$PYTHON_KASA_BRANCH" \
+        "origin/${PYTHON_KASA_BRANCH}"; then
+      echo "Nested python-kasa update failed; replacing checkout..."
+      rm -rf python-kasa
+      git clone --depth 1 --branch "$PYTHON_KASA_BRANCH" --single-branch \
+        "$PYTHON_KASA_REPO" python-kasa
+    fi
   else
     echo "Cloning nested python-kasa ($PYTHON_KASA_BRANCH)..."
     rm -rf python-kasa

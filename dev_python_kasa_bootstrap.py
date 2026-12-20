@@ -193,6 +193,37 @@ def _pull_diverged(err):
     )
 
 
+def _local_changes_block_update(err):
+    """True when git refused because the nested tree has local edits.
+
+    Those edits are not plugin configuration. A checkout or pull that hits
+    them fails the same way on every start until the tree is replaced.
+    """
+    text = (err or '').lower()
+    return (
+        'would be overwritten by checkout' in text
+        or 'would be overwritten by merge' in text
+        or 'please commit your changes or stash them' in text
+    )
+
+
+def _replace_nested_checkout(dest, repo_url, branch, err, before):
+    """Delete a disposable nested clone and check the branch out again."""
+    LOGGER.warning(
+        'nested python-kasa at %s cannot update %s (%s); replacing checkout',
+        dest,
+        branch,
+        err,
+    )
+    try:
+        shutil.rmtree(dest)
+    except OSError as ex:
+        return False, before, f'{err}; failed to replace checkout: {ex}'
+    return git_clone_or_pull(
+        dest, repo_url, branch=branch, _replaced=True
+    )
+
+
 def git_clone_or_pull(dest, repo_url, branch=None, *, _replaced=False):
     """Clone or update repo_url at branch into dest.
 
@@ -200,8 +231,9 @@ def git_clone_or_pull(dest, repo_url, branch=None, *, _replaced=False):
 
     The nested tree is a disposable checkout of the configured branch. When
     ``git pull --ff-only`` cannot fast-forward (shallow history, or the remote
-    branch was rewritten), delete it once and clone again. Other git errors
-    leave the existing tree in place.
+    branch was rewritten), or checkout/pull is blocked by local edits, delete
+    it once and clone again. Network and authentication failures leave the
+    existing tree in place.
     """
     repo_url = default_repo_url(repo_url)
     branch = default_branch(branch)
@@ -236,24 +268,19 @@ def git_clone_or_pull(dest, repo_url, branch=None, *, _replaced=False):
 
     checkout_err = _checkout_branch(dest, branch)
     if checkout_err:
+        if not _replaced and _local_changes_block_update(checkout_err):
+            return _replace_nested_checkout(
+                dest, repo_url, branch, checkout_err, before
+            )
         return False, before, checkout_err
 
     _, err = _run_git(['pull', '--ff-only'], cwd=dest)
     if err:
-        if not _replaced and _pull_diverged(err):
-            LOGGER.warning(
-                'nested python-kasa at %s diverged from %s (%s); '
-                'replacing checkout',
-                dest,
-                repo_url,
-                branch,
-            )
-            try:
-                shutil.rmtree(dest)
-            except OSError as ex:
-                return False, before, f'{err}; failed to replace checkout: {ex}'
-            return git_clone_or_pull(
-                dest, repo_url, branch=branch, _replaced=True
+        if not _replaced and (
+            _pull_diverged(err) or _local_changes_block_update(err)
+        ):
+            return _replace_nested_checkout(
+                dest, repo_url, branch, err, before
             )
         return False, before, err
     after, err = git_head(dest)

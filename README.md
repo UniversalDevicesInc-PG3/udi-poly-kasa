@@ -73,7 +73,7 @@ Advanced override parameters (usually leave defaults):
 - **`dev_python_kasa_repo`** — git URL (default `https://github.com/jimboca/python-kasa.git`).
 - **`dev_python_kasa_branch`** — git branch (default `tpap-gmpy2-mpz-fix` for TPAP plugs such as KP125M). Use **`H500Hub`** only when you need Tapo H500 hub/camera library fixes that are not on the TPAP branch yet; see **CONFIG.md**.
 
-Changing these restarts the Node Server automatically (including when you change **`dev_python_kasa_branch`**); while enabled, each start checks out the branch and runs `git pull --ff-only` before kasa loads. A diverged checkout is deleted and cloned again. See **CONFIG.md**.
+Changing these restarts the Node Server automatically (including when you change **`dev_python_kasa_branch`**); while enabled, each start checks out the branch and runs `git pull --ff-only` before kasa loads. A diverged checkout, or one whose local edits block checkout, is deleted and cloned again. See **CONFIG.md**.
 
 ## Kasa Devices
 
@@ -144,6 +144,8 @@ When Discover sees a known hub camera awake, the plugin saves `camera_host`, set
 All other simple plug and bulb devices should work, the nodeserver attempts to figure out the capabilities of the device instead of hardcoding based on the model.  But if you have an issue please add to [UDI Poly Kasa Issues](https://github.com/jimboca/udi-poly-kasa/issues) Feel free to Fork this repo and add support as you like and send me a pull request.
 
 Non-dimmable plugs and strip outlets report **State** as On/Off (not a percentage). Bulbs and wall dimmers still use percent brightness on **State** where that applies.
+
+**On** and **Off** on a strip outlet (KP400, HS300, and similar) control only that outlet. **On** and **Off** on the parent strip node apply to every outlet.
 
 ## Kasa Controller
 

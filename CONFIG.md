@@ -47,7 +47,7 @@ If some supported devices are not being discovered, you can try to increase this
 
 When `true`, the Node Server uses a nested `python-kasa` git clone (and `kasa` symlink) instead of only the pip package. **Default is `true` as of 3.3.31** so TPAP devices (for example **KP125M**) work via branch `tpap-gmpy2-mpz-fix`. `install.sh` clones that tree on install/upgrade.
 
-Changing this parameter, the repo URL, or the branch triggers an automatic Node Server restart. On each restart while enabled, the plugin checks out the configured branch and runs `git pull --ff-only` before importing kasa. If that update cannot fast-forward because the local checkout and the remote branch diverged, the plugin deletes the nested clone and checks the branch out again. A network or authentication failure leaves the existing checkout in place.
+Changing this parameter, the repo URL, or the branch triggers an automatic Node Server restart. On each restart while enabled, the plugin checks out the configured branch and runs `git pull --ff-only` before importing kasa. If that update cannot fast-forward, or checkout is blocked by local edits in the nested clone, the plugin deletes that clone and checks the branch out again. A network or authentication failure leaves the existing checkout in place.
 
 Requires `git` on the PG3 host (typically `/usr/local/bin/git` on FreeBSD) and write access to the plugin directory. The Node Server process often has a minimal `PATH`; the plugin resolves common git locations automatically.
 
@@ -116,6 +116,8 @@ The plugin also auto-derives broadcast targets from configured manual device IPs
 ### Plugs and strips
 
 Non-dimmable plugs, strip parents, and strip outlets report **State** as **On** / **Off** (not `0%` / `100%`). Wall dimmers and bulbs that use brightness on **State** still show a percentage.
+
+**On** and **Off** on a strip outlet node control only that outlet. **On** and **Off** on the parent strip node apply to every outlet.
 
 On those dimmable bulbs and wall dimmers, **On** accepts an optional percent (0–100), the same scale as **State**. Alexa “set to 50%” uses that **On** level. **Set Brightness** is still 1–254. **On** with no percent turns the device on without a new level.
 

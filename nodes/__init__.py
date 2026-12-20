@@ -1,6 +1,6 @@
 
 """ Node classes used by the Kasa Node Server. """
-VERSION = "3.3.37"
+VERSION = "3.3.38"
 
 import udi_interface
 #import sys

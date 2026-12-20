@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.3.38] - 2026-12-20
+
+### Fixed
+
+- **Strip outlet On:** **On** on one KP400 / HS300 outlet no longer turns
+  every outlet on. The outlet command was also sending **On** to the parent
+  strip, and python-kasa strip `turn_on()` switches all outlets. **Off**
+  already targeted only the commanded outlet. Parent **State** still
+  follows the outlets after the outlet command finishes.
+- **Nested python-kasa checkout:** local edits in the disposable
+  `python-kasa` clone (for example `kasa/__init__.py`, `kasa/discover.py`,
+  `kasa/iot/iotdevice.py`, and `kasa/iot/iotstrip.py`) made `git checkout`
+  abort on every start with "Dev python-kasa setup failed". The plugin now
+  deletes that clone and checks the configured branch out again, the same
+  way it already recovers when `git pull --ff-only` cannot fast-forward.
+  `install.sh` does the same when an upgrade checkout is blocked. A network
+  or authentication failure still leaves the existing checkout in place.
+
 ## [3.3.37] - 2026-11-07
 
 ### Fixed
