@@ -312,7 +312,24 @@ class SmartDeviceNode(Node):
             return True
         return bool(self._run_coro(self.connect_a(), 'connect_a', default=False))
 
+    async def _drop_dev_if_host_changed(self):
+        """Forget a live Device that still points at a previous IP."""
+        dev = self.dev
+        dev_host = getattr(dev, 'host', None) if dev is not None else None
+        if dev is None or not self.host or not dev_host or str(dev_host) == str(self.host):
+            return
+        LOGGER.warning(
+            '%s device session is still on %s; node host is now %s',
+            self.pfx,
+            dev_host,
+            self.host,
+        )
+        if getattr(dev, 'parent', None) is None:
+            await self.controller._close_device_quietly(dev)
+        self.dev = None
+
     async def connect_a(self):
+        await self._drop_dev_if_host_changed()
         if not self.is_connected():
             # When the controller's circuit breaker has marked this host as
             # repeatedly unreachable, don't pay the discovery/update timeout
@@ -363,6 +380,7 @@ class SmartDeviceNode(Node):
 
     async def update_a(self):
         ret = False
+        await self._drop_dev_if_host_changed()
         if self.dev is None:
             ret = await self.connect_a()
         else:

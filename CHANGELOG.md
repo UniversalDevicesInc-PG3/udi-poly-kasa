@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.3.39] - 2026-12-20
+
+### Fixed
+
+- **Device IP change:** when Discover finds a known MAC at a new address,
+  the node now saves that IP, drops the old device session, and reconnects.
+  Previously only the node address label changed. The live session kept
+  using the old IP, and the next successful update could write the old IP
+  back into the saved config. Strip outlets and hub cameras follow the
+  parent onto the new IP.
+
 ## [3.3.38] - 2026-12-20
 
 ### Fixed

@@ -48,7 +48,7 @@ This nodeserver will only work on a machine running on your local network, it wi
 
 This node server makes every attempt to handle devices which are not responding for any reason, like they are unplugged or powered off.  When a device is Discovered it is remembered, so if it doesn't respond on the next discovery it will still be an active device and when powered up it will be seen as connected.
 
-The node server does not require that you reserve IP addresses for the devices, the device address is remembered based on it's MAC address, so if the IP address changes, it will be properly handled. (This has not been extensively tested, needs more verification)
+The node server does not require reserved IP addresses. Each device is remembered by MAC address. When Discover finds that MAC at a new IP, the plugin saves the new address and reconnects. Long-poll Discover does this when **`auto_discover`** is on. You can also run **Discover** yourself. A device that is only reached through a **Kasa devices** row is updated when that row's name matches the device and the old IP is no longer the live address.
 
 ### Configuration Parameters
 

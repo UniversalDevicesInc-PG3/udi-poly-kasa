@@ -67,12 +67,16 @@ class SmartCameraNode(SmartDeviceNode):
 
     async def connect_a(self):
         if self.hub_child:
+            if not self.hub_deferred:
+                await self._resolve_hub_child_dev()
             return True
         return await super().connect_a()
 
     async def update_a(self):
         if self.hub_child and self.hub_deferred:
             return await self._update_hub_deferred_a()
+        if self.hub_child:
+            await self._resolve_hub_child_dev()
         return await super().update_a()
 
     def _camera_err_host(self):
@@ -390,6 +394,8 @@ class SmartCameraNode(SmartDeviceNode):
                         return
                 elif self.primary_node is None or not await self.controller.hub_node_update_a(self.primary_node):
                     return
+                else:
+                    await self._resolve_hub_child_dev()
             elif not await self.update_a():
                 return
             try:

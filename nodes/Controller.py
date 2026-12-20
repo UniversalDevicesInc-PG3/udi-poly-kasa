@@ -1582,6 +1582,130 @@ class Controller(Node):
             f'device is on the same TP-Link account in the Kasa app.{camera_hint}'
         )
 
+    async def _adopt_discovered_host(self, node, new_host):
+        """Point a known node at the IP where its MAC was just discovered.
+
+        Updating ``node.host`` alone is not enough. The live python-kasa
+        Device keeps the old address, and KLAP/AES cache the request URL
+        from that address. The next successful update also copies
+        ``dev.host`` back into saved cfg, which undoes an unsaved host
+        change. Drop the old session and persist the new IP so reconnect
+        talks to the device that moved.
+        """
+        new_host = str(new_host or '').strip()
+        if node is None or not new_host:
+            return False
+        old_host = str(getattr(node, 'host', None) or '')
+        if old_host == new_host:
+            return False
+        LOGGER.warning(
+            "Updating '%s' host from %s to %s",
+            getattr(node, 'name', getattr(node, 'address', '?')),
+            old_host or '?',
+            new_host,
+        )
+        node.host = new_host
+        cfg = getattr(node, 'cfg', None)
+        if isinstance(cfg, dict):
+            cfg['host'] = new_host
+            try:
+                self.save_cfg(cfg)
+            except Exception:
+                LOGGER.error(
+                    'save_cfg after host change failed for %s',
+                    getattr(node, 'address', '?'),
+                    exc_info=True,
+                )
+        dev = getattr(node, 'dev', None)
+        if dev is not None and getattr(dev, 'parent', None) is None:
+            await self._close_device_quietly(dev)
+        if hasattr(node, 'dev'):
+            node.dev = None
+        set_connected = getattr(node, 'set_connected', None)
+        if set_connected is not None:
+            set_connected(False)
+        self._follow_parent_host_change(node, old_host, new_host)
+        return True
+
+    def _host_change_children(self, node):
+        """Strip outlets and hub cameras that share a parent device session."""
+        children = []
+        seen = set()
+
+        def _add(child):
+            if child is None or child is node or child is self:
+                return
+            child_id = id(child)
+            if child_id in seen:
+                return
+            seen.add(child_id)
+            children.append(child)
+
+        for child in list(getattr(node, 'child_nodes', None) or []):
+            _add(child)
+
+        address = str(getattr(node, 'address', '') or '')
+        if self._node_is_strip_parent(node) and address:
+            try:
+                addrs = list(self.poly.getNodes() or [])
+            except Exception:
+                addrs = []
+            parent_addr = address.lower()
+            for addr in addrs:
+                child = self.poly.getNode(addr)
+                child_addr = str(getattr(child, 'address', addr) or '').lower()
+                if (
+                    child is not None
+                    and is_strip_child_address(child_addr)
+                    and child_addr[:-2] == parent_addr
+                ):
+                    _add(child)
+
+        node_id = str(getattr(node, 'id', '') or '')
+        if node_id.startswith('SmartHub_') and address:
+            for child in self.hub_child_camera_nodes(address):
+                _add(child)
+        return children
+
+    def _follow_parent_host_change(self, parent, old_host, new_host):
+        """Move strip outlets and hub cameras with a parent that changed IP.
+
+        Child Devices belong to the parent session. Leaving them in place
+        keeps outlet and camera commands on the old IP after the parent
+        reconnects.
+        """
+        for child in self._host_change_children(parent):
+            child_dev = getattr(child, 'dev', None)
+            if getattr(child, 'hub_deferred', False):
+                # Deferred cameras keep their own LAN IP. Drop only a hub
+                # child Device that belonged to the old hub session.
+                if child_dev is not None and getattr(child_dev, 'parent', None) is not None:
+                    child.dev = None
+                continue
+            LOGGER.warning(
+                "Updating '%s' host from %s to %s",
+                getattr(child, 'name', getattr(child, 'address', '?')),
+                old_host or '?',
+                new_host,
+            )
+            child.host = new_host
+            cfg = getattr(child, 'cfg', None)
+            if isinstance(cfg, dict):
+                cfg['host'] = new_host
+                try:
+                    self.save_cfg(cfg)
+                except Exception:
+                    LOGGER.error(
+                        'save_cfg after child host change failed for %s',
+                        getattr(child, 'address', '?'),
+                        exc_info=True,
+                    )
+            if hasattr(child, 'dev'):
+                child.dev = None
+            set_connected = getattr(child, 'set_connected', None)
+            if set_connected is not None:
+                set_connected(False)
+
     def _existing_node_for_dev(self, dev):
         """Return an IoX node already managing this discovered device, if any."""
         identity = self._node_identity_key(dev=dev)
@@ -1830,10 +1954,11 @@ class Controller(Node):
         return parent
 
     def _bind_strip_plug_session_node(self, existing, *, parent=None, dev=None):
-        """Rebind a cfg-restored strip outlet to its live child device / parent."""
+        """Rebind a cfg-restored strip outlet or hub camera to its live child."""
         if existing is None:
             return existing
-        if not self._is_strip_plug_node(existing):
+        is_hub_camera = bool(getattr(existing, 'hub_child', False))
+        if not self._is_strip_plug_node(existing) and not is_hub_camera:
             return existing
         if dev is not None:
             existing.dev = dev
@@ -4180,12 +4305,7 @@ class Controller(Node):
                     f'known device {dev.host} -> existing node {existing.name}'
                 )
                 if dev.host != existing.host:
-                    LOGGER.warning(
-                        f"Updating '{existing.name}' host from {existing.host} to {dev.host}"
-                    )
-                    existing.host = dev.host
-                    if getattr(existing, 'cfg', None) is not None:
-                        existing.cfg['host'] = dev.host
+                    await self._adopt_discovered_host(existing, dev.host)
                 if not existing.is_connected():
                     LOGGER.info(
                         f"Reconnecting known node '{existing.name}' on {dev.host}"
@@ -4198,10 +4318,7 @@ class Controller(Node):
             if smac in self.nodes_by_mac:
                 node = self.nodes_by_mac[smac]
                 if dev.host != node.host:
-                    LOGGER.warning(
-                        f"Updating '{node.name}' host from {node.host} to {dev.host}"
-                    )
-                    node.host = dev.host
+                    await self._adopt_discovered_host(node, dev.host)
                     await node.connect_a()
                 elif not node.is_connected():
                     LOGGER.warning(

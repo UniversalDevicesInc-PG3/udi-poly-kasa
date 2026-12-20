@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import sys
 import types
 from pathlib import Path
@@ -10,6 +11,32 @@ from unittest.mock import MagicMock
 _ROOT = Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
+
+# Host Python may lack a working udi_interface (wrong interpreter / missing
+# paho). Unit tests only need Node, LOGGER, Custom, and LOG_HANDLER.
+try:
+    from udi_interface import Node as _Node  # noqa: F401
+except Exception:
+    _udi = types.ModuleType('udi_interface')
+
+    class Node:
+        def __init__(self, *args, **kwargs):
+            pass
+
+    class Custom(dict):
+        def __init__(self, *args, **kwargs):
+            super().__init__()
+
+    _udi.Node = Node
+    _udi.Custom = Custom
+    _udi.LOGGER = logging.getLogger('udi_interface')
+    _udi.LOG_HANDLER = logging.NullHandler()
+    sys.modules['udi_interface'] = _udi
+
+try:
+    import markdown2  # noqa: F401
+except Exception:
+    sys.modules['markdown2'] = MagicMock()
 
 # Stub kasa exception types with real Exception subclasses (MagicMock breaks except).
 _kasa_exc = types.ModuleType('kasa.exceptions')

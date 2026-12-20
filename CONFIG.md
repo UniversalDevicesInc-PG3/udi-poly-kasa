@@ -33,7 +33,7 @@ If set to true, IoX node names are changed to match the Kasa device alias when t
 
 #### `auto_discover`
 
-If set to `true`, runs Discover looking for **new** devices on each long poll.
+If set to `true`, runs Discover looking for **new** devices on each long poll. Discover also matches a known device by MAC address when DHCP gives it a new IP, then saves that IP and reconnects.
 Hub-deferred cameras that already exist but still lack a LAN IP are hunted on
 **hub short poll** even when this is `false` (see **Offline solar / battery
 cameras** below and README **Hub-deferred cameras**).
@@ -95,7 +95,7 @@ migration, or before the first start on a new install).
 Manually add a device host name or IP address for devices that need direct lookup (for example on another VLAN). This list is **user-managed only** — the plugin does not add discovered devices here.
 
 - **Device host or IP** — required; the address used for direct discovery.
-- **Device name** — optional; filled automatically after the device at that IP is found. If the device moves to a new IP, the plugin may update this row when it can match the same name on the network.
+- **Device name** — optional; filled automatically after the device at that IP is found. If the device moves to a new IP, the plugin updates this row when the old IP is no longer the live address and the same device name is found on the network.
 
 All discovered and saved devices appear in the **Known Kasa Devices** table at the bottom of this configuration page (read-only): name, IoX ID, IoX type, Kasa type (e.g. `DeviceType.Plug`), and IP address.
 
