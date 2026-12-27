@@ -547,6 +547,70 @@ def hub_child_alias_from_hub_dev(hub_dev, mac=None, device_id=None, model=None):
     return None
 
 
+def _safe_camera_model(value):
+    text = str(value or '').strip()
+    return text or None
+
+
+def camera_model_from(dev=None, cfg=None, node=None, snapshot=None):
+    """Best-effort camera model from snapshot, cfg, node, or device."""
+    for src in (snapshot, cfg):
+        if isinstance(src, dict):
+            model = _safe_camera_model(src.get('model'))
+            if model:
+                return model
+    if node is not None:
+        node_cfg = getattr(node, 'cfg', None) or {}
+        model = _safe_camera_model(node_cfg.get('model'))
+        if model:
+            return model
+        if dev is None:
+            dev = getattr(node, 'dev', None)
+    if dev is not None:
+        try:
+            model = _safe_camera_model(getattr(dev, 'model', None))
+        except Exception:
+            model = None
+        if model:
+            return model
+    return None
+
+
+def camera_has_battery_signal(dev=None, cfg=None, node=None, snapshot=None):
+    """True when model, cfg, node type, or Battery module says battery/solar."""
+    if isinstance(snapshot, dict) and (
+        snapshot.get('battery') or camera_model_has_battery(snapshot.get('model'))
+    ):
+        return True
+    if isinstance(cfg, dict) and (
+        cfg.get('battery') or camera_model_has_battery(cfg.get('model'))
+    ):
+        return True
+    if node is not None:
+        if str(getattr(node, 'id', '') or '').endswith('_B'):
+            return True
+        node_cfg = getattr(node, 'cfg', None) or {}
+        if node_cfg.get('battery') or camera_model_has_battery(node_cfg.get('model')):
+            return True
+        if dev is None:
+            dev = getattr(node, 'dev', None)
+    if isinstance(snapshot, dict) and camera_model_has_battery(snapshot.get('model')):
+        return True
+    model = camera_model_from(dev=dev, cfg=cfg, node=node, snapshot=snapshot)
+    if camera_model_has_battery(model):
+        return True
+    if dev is not None and dev_has_battery(dev):
+        return True
+    return False
+
+
+def camera_classified_wired(dev=None, cfg=None, node=None, snapshot=None):
+    """True only when the camera has a known non-battery model."""
+    if camera_has_battery_signal(dev=dev, cfg=cfg, node=node, snapshot=snapshot):
+        return False
+    return bool(camera_model_from(dev=dev, cfg=cfg, node=node, snapshot=snapshot))
+
+
 def camera_nodedef_id(dev=None, cfg=None, has_battery=None):
     """Select SmartCamera_N vs SmartCamera_B nodedef id."""
     if has_battery is None:

@@ -36,7 +36,25 @@ If set to true, IoX node names are changed to match the Kasa device alias when t
 If set to `true`, runs Discover looking for **new** devices on each long poll. Discover also matches a known device by MAC address when DHCP gives it a new IP, then saves that IP and reconnects.
 Hub-deferred cameras that already exist but still lack a LAN IP are hunted on
 **hub short poll** even when this is `false` (see **Offline solar / battery
-cameras** below and README **Hub-deferred cameras**).
+cameras** below and README **Hub-deferred cameras**). While
+**`ignore_battery_cameras`** is `true`, that hunt skips battery and
+unclassified cameras.
+
+#### `ignore_battery_cameras`
+
+Default **`true`**. When `true`, the plugin skips discover, add, restore, and
+poll for battery/solar cameras, and for cameras whose model is not yet known,
+whether they are standalone on the LAN or paired to a hub. Wired cameras, hubs,
+plugs, switches, and bulbs keep working. Existing battery and unclassified
+camera nodes are removed, including their saved config. If a known camera is
+awake and answers UDP broadcast, the plugin still saves a changed IP from that
+reply so DHCP address changes are tracked. That reply does not authenticate or
+poll the camera.
+
+Set **`ignore_battery_cameras`** to **`false`** and run **Discover** to add
+battery cameras again. Hub short poll and deferred LAN rediscover still contact
+hub-child cameras while this parameter is `false`, even when **Set Poll
+Device** is off on that camera node.
 
 #### `discover_timeout`
 
@@ -125,6 +143,10 @@ On those dimmable bulbs and wall dimmers, **On** accepts an optional percent (0�
 
 Tapo cameras (`DeviceType.Camera`) and hubs (`DeviceType.Hub`, e.g. H500) are discovered like other Kasa/Tapo devices. Use the same **user** and **password** (TP-Link cloud account) as for plugs and bulbs.
 
+Wired cameras such as **C200** and **C260** are still discovered, added, and
+polled. Battery/solar cameras appear only when **`ignore_battery_cameras`** is
+**`false`**.
+
 **Camera nodes** expose:
 
 | IoX status | Meaning |
@@ -147,11 +169,13 @@ If hub-paired **Camera State** (privacy lens), **Set Notifications**, or **Set 2
 
 **RTSP / external viewing:** IoX does not show video. For VLC or NVR software, configure a **Camera Account** in the Tapo app (per camera → Advanced Settings → Camera Account). python-kasa can build an RTSP URL when those credentials are available; the plugin does not store RTSP URLs in IoX drivers in this release.
 
-**Offline solar / battery cameras:** Hub-child cameras that sleep may show **Connected** = false and **Error** = **Not ready** until they wake. That includes empty `getDeviceInfo` on LAN and hub-deferred update paths that cannot reach the camera yet (not **Host unreachable**, and not **Error** = **OK**). **Connected** is only “communicating,” not a hub-deferred indicator — see README **Hub-deferred cameras**.
+**Offline solar / battery cameras:** These notes apply only when
+**`ignore_battery_cameras`** is **`false`**. Hub-child cameras that sleep may show **Connected** = false and **Error** = **Not ready** until they wake. That includes empty `getDeviceInfo` on LAN and hub-deferred update paths that cannot reach the camera yet (not **Host unreachable**, and not **Error** = **OK**). **Connected** is only “communicating,” not a hub-deferred indicator — see README **Hub-deferred cameras**.
 
 When a hub-deferred camera has no known LAN IP (`camera_host`), hub **short poll** runs a **targeted LAN rediscover** about every 30 seconds (independent of **`auto_discover`**) and saves the IP when the camera answers. **Query** on the hub or on that camera forces the same rediscover immediately. Long-poll Discover (when `auto_discover` is on) and manual **Discover** still help. **Set 24/7 Capture** needs a reachable camera (live hub child or known LAN IP). If rediscover never sees the camera (common for some solar models), add its IP under **Kasa devices** while awake.
 
-**Solar cameras (e.g. C675D) and Discover:** Battery/solar models often **do not answer UDP broadcast discovery** even when awake. They may still work by **IP**. Add each camera under **Kasa devices** (host `192.168.x.x`) while the camera is awake in the Tapo app, then restart the node server or run **Discover**. The plugin connects by IP and nests the camera under your H500 hub. Set the **Device name** column (or use `192.168.x.x - TapoName` in the host field) so IoX does not keep a generic `Kasa C675D` label when the first connect happens before Tapo returns the alias.
+**Solar cameras (e.g. C675D) and Discover:** Set **`ignore_battery_cameras`**
+to **`false`** first. Battery/solar models often **do not answer UDP broadcast discovery** even when awake. They may still work by **IP**. Add each camera under **Kasa devices** (host `192.168.x.x`) while the camera is awake in the Tapo app, then restart the node server or run **Discover**. The plugin connects by IP and nests the camera under your H500 hub. Set the **Device name** column (or use `192.168.x.x - TapoName` in the host field) so IoX does not keep a generic `Kasa C675D` label when the first connect happens before Tapo returns the alias.
 
 **Troubleshooting camera auth / SSL failures**
 

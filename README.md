@@ -48,7 +48,7 @@ This nodeserver will only work on a machine running on your local network, it wi
 
 This node server makes every attempt to handle devices which are not responding for any reason, like they are unplugged or powered off.  When a device is Discovered it is remembered, so if it doesn't respond on the next discovery it will still be an active device and when powered up it will be seen as connected.
 
-The node server does not require reserved IP addresses. Each device is remembered by MAC address. When Discover finds that MAC at a new IP, the plugin saves the new address and reconnects. Long-poll Discover does this when **`auto_discover`** is on. You can also run **Discover** yourself. A device that is only reached through a **Kasa devices** row is updated when that row's name matches the device and the old IP is no longer the live address.
+The node server does not require reserved IP addresses. Each device is remembered by MAC address. When Discover finds that MAC at a new IP, the plugin saves the new address and reconnects. Long-poll Discover does this when **`auto_discover`** is on. You can also run **Discover** yourself. A device that is only reached through a **Kasa devices** row is updated when that row's name matches the device and the old IP is no longer the live address. If a known camera answers UDP broadcast, the plugin saves a changed camera IP from that reply even while **`ignore_battery_cameras`** is true.
 
 ### Configuration Parameters
 
@@ -56,6 +56,10 @@ The node server does not require reserved IP addresses. Each device is remembere
 
 This defaults to false. When set to true, IoX node names are changed to match the Kasa app alias on first add and after each successful device update (short poll, long poll, and reconnect). HS300 outlet names sync when the parent strip updates.
 Note: there is currently a bug in PG3 so renames during long poll may not persist until the node server is restarted.
+
+#### ignore_battery_cameras
+
+This defaults to **true**. While it is on, the plugin skips discover, add, restore, and poll for battery/solar cameras, and for cameras whose model is not yet known. Wired cameras, hubs, plugs, switches, and bulbs keep working. Existing battery camera nodes are removed. Set **`ignore_battery_cameras`** to **false** and run **Discover** to add battery cameras again. See **CONFIG.md**.
 
 #### TPAP / nested python-kasa (3.3.31+)
 
@@ -99,7 +103,8 @@ Tapo cameras appear as IoX nodes with **Camera State** (privacy lens on/off), **
 
 - **Standalone cameras** on your LAN are added as top-level nodes.
 - **Hub-paired cameras** (e.g. on an H500) are added as children under the hub node (each camera keeps its own MAC as the IoX address). If the same camera is visible both ways, the plugin keeps the hub-child node and removes the duplicate standalone node.
-- **Solar / sleeping cameras** may show disconnected while offline; they reconnect when they wake.
+- **Wired cameras** such as C200 and C260 stay in the plugin while **`ignore_battery_cameras`** is true (the default).
+- **Solar / battery cameras** are ignored by default so polling does not drain them. Set **`ignore_battery_cameras`** to **false** and run **Discover** to add them. When they are included, sleeping cameras may show disconnected while offline; they reconnect when they wake.
 
 IoX cannot display video streams. To view RTSP locally, use the Tapo app's **Camera Account** credentials (Advanced Settings) with an external player (VLC, Frigate, etc.). The plugin uses your TP-Link cloud **user** / **password** for device control.
 
@@ -133,7 +138,7 @@ When Discover sees a known hub camera awake, the plugin saves `camera_host`, set
 
 1. Wake the camera in the Tapo app (live view) so it joins Wi‑Fi.
 2. Prefer: press **Query** on that camera (or the hub), or wait one short-poll cycle / run **Discover**, and confirm **Connected** becomes true.
-3. If solar models never show up on Discover (common for C675D): add the camera’s IP under **Kasa devices** while awake, then restart or **Discover**.
+3. If solar models never show up on Discover (common for C675D): set **`ignore_battery_cameras`** to **false**, add the camera’s IP under **Kasa devices** while awake, then restart or **Discover**.
 4. Confirm **user** / **password** are the TP-Link cloud account (same as the Tapo app), not a Camera Account / RTSP login. Saving a corrected password retries cloud login and device authentication immediately.
 5. Do not expect hub LAN `controlChild` to wake or control these models on current H500 firmware — the plugin uses direct LAN once the IP is known.
 

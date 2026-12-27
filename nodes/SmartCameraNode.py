@@ -65,7 +65,18 @@ class SmartCameraNode(SmartDeviceNode):
     def _quick_probe_port(self):
         return 443
 
+    def _ignored_battery_camera(self):
+        checker = getattr(self.controller, 'should_ignore_camera', None)
+        return bool(checker and checker(node=self, cfg=self.cfg, dev=self.dev))
+
+    def handler_poll(self, polltype):
+        if self._ignored_battery_camera():
+            return
+        super().handler_poll(polltype)
+
     async def connect_a(self):
+        if self._ignored_battery_camera():
+            return False
         if self.hub_child:
             if not self.hub_deferred:
                 await self._resolve_hub_child_dev()
@@ -73,6 +84,8 @@ class SmartCameraNode(SmartDeviceNode):
         return await super().connect_a()
 
     async def update_a(self):
+        if self._ignored_battery_camera():
+            return False
         if self.hub_child and self.hub_deferred:
             return await self._update_hub_deferred_a()
         if self.hub_child:
@@ -386,6 +399,8 @@ class SmartCameraNode(SmartDeviceNode):
         LOGGER.debug(f'{self.pfx} exit')
 
     async def set_state_a(self, set_energy=True):
+        if self._ignored_battery_camera():
+            return
         try:
             ocon = self.connected
             if self.hub_child:

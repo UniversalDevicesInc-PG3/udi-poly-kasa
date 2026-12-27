@@ -79,6 +79,8 @@ def make_controller_stub(**overrides):
     ctrl.nodes_by_mac = {}
     ctrl._hub_child_identities = set()
     ctrl.Data = {}
+    # Existing camera tests cover the keep-cameras path unless they opt in.
+    ctrl.ignore_battery_cameras = False
     ctrl._auth_fail_count = {}
     ctrl.set_device_notice = MagicMock()
     ctrl.clear_device_notice = MagicMock()

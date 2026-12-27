@@ -118,6 +118,8 @@ class SmartHubNode(SmartDeviceNode):
         )
         pending_adds = []
         for snap in snapshots:
+            if self.controller.should_ignore_camera(snapshot=snap, cfg=snap):
+                continue
             mac = snap.get('mac')
             naddress = get_valid_node_address(mac) if mac else None
             if naddress:
@@ -206,6 +208,8 @@ class SmartHubNode(SmartDeviceNode):
         child_nodes = []
         for pnum in range(len(children)):
             child_dev = children[pnum]
+            if self.controller.should_ignore_camera(dev=child_dev):
+                continue
             naddress = get_valid_node_address(child_dev.mac)
             nname = getattr(child_dev, 'alias', None) or f'Camera {pnum + 1}'
             LOGGER.info(
@@ -255,6 +259,8 @@ class SmartHubNode(SmartDeviceNode):
             for node in self.child_nodes:
                 if not self._is_hub_camera_child(node):
                     continue
+                if self.controller.should_ignore_camera(node=node):
+                    continue
                 if not getattr(node, 'hub_deferred', False):
                     continue
                 await node.set_state_a(set_energy=False)
@@ -263,6 +269,8 @@ class SmartHubNode(SmartDeviceNode):
     async def set_children_drivers_a(self):
         for node in self.child_nodes:
             if not self._is_hub_camera_child(node):
+                continue
+            if self.controller.should_ignore_camera(node=node):
                 continue
             await node.set_state_a(set_energy=False)
 

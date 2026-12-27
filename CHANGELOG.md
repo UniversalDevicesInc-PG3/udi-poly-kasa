@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.4.0] - 2026-12-27
+
+### Changed
+
+- **Ignore battery cameras by default:** custom parameter
+  **`ignore_battery_cameras`** defaults to **`true`**. While it is on, the
+  plugin skips discover, add, restore, and poll for battery/solar cameras, and
+  for cameras whose model is not yet known, whether they are standalone or hub
+  children. Wired cameras, hubs, plugs, switches, and bulbs keep working.
+  Existing battery and unclassified camera nodes are removed. If a known
+  camera answers UDP broadcast, a changed IP is still saved from that reply.
+  Set the parameter to **`false`** and run **Discover** to add battery
+  cameras again. Fixes #28.
+
 ## [3.3.41] - 2026-12-20
 
 ### Fixed
