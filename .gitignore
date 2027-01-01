@@ -98,3 +98,6 @@ ISSUES.txt
 
 # Local Cursor agent rules; keep release trees clean.
 .cursor/
+
+# Local udi_interface import shim; keep release trees clean.
+/udi_interface
