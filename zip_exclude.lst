@@ -14,6 +14,8 @@ python-kasa-h500-wip.bundle
 000*
 kasa/*
 kasa.lnk/*
+udi_interface
+udi_interface/*
 *.cert
 *.key
 *.lock
