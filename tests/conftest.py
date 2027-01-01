@@ -70,6 +70,7 @@ def make_controller_stub(**overrides):
     ctrl._hub_deferred_lan_rediscover_inflight = False
     ctrl._hub_deferred_lan_rediscover_touched = 0
     ctrl._deferred_hub_cameras = []
+    ctrl._pending_device_adds = []
     ctrl.manual_networks = []
     ctrl.manual_devices = []
     ctrl.poly = MagicMock()
@@ -81,6 +82,7 @@ def make_controller_stub(**overrides):
     ctrl.Data = {}
     # Existing camera tests cover the keep-cameras path unless they opt in.
     ctrl.ignore_battery_cameras = False
+    ctrl._camera_discovery_power = {}
     ctrl._auth_fail_count = {}
     ctrl.set_device_notice = MagicMock()
     ctrl.clear_device_notice = MagicMock()

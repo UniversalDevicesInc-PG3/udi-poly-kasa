@@ -42,19 +42,23 @@ unclassified cameras.
 
 #### `ignore_battery_cameras`
 
-Default **`true`**. When `true`, the plugin skips discover, add, restore, and
-poll for battery/solar cameras, and for cameras whose model is not yet known,
-whether they are standalone on the LAN or paired to a hub. Wired cameras, hubs,
-plugs, switches, and bulbs keep working. Existing battery and unclassified
-camera nodes are removed, including their saved config. If a known camera is
-awake and answers UDP broadcast, the plugin still saves a changed IP from that
-reply so DHCP address changes are tracked. That reply does not authenticate or
-poll the camera.
+Default **`true`**. When `true`, the plugin still discovers battery/solar
+cameras and cameras whose model is not yet known, adds or restores their IoX
+nodes, and lists them on **Known Kasa Devices**. It does **not** log in, poll,
+Query, or send camera commands to those cameras, whether they are standalone
+on the LAN or paired to a hub. Classification uses the camera's reported power
+when UDP discovery or the hub child list provides it (`BATTERY` / `SOLAR` /
+`battery_percent`). A model list is the fallback when only the cloud roster or
+a saved model is available. Wired cameras, hubs, plugs, switches, and bulbs
+keep working and are still polled. If a battery camera is awake and answers
+UDP broadcast, the plugin still saves a changed IP from that reply so DHCP
+address changes are tracked. That reply does not authenticate or poll the
+camera.
 
-Set **`ignore_battery_cameras`** to **`false`** and run **Discover** to add
-battery cameras again. Hub short poll and deferred LAN rediscover still contact
-hub-child cameras while this parameter is `false`, even when **Set Poll
-Device** is off on that camera node.
+Set **`ignore_battery_cameras`** to **`false`** to poll battery cameras again.
+Hub short poll and deferred LAN rediscover still contact hub-child cameras
+while this parameter is `false`, even when **Set Poll Device** is off on that
+camera node.
 
 #### `discover_timeout`
 
@@ -115,7 +119,7 @@ Manually add a device host name or IP address for devices that need direct looku
 - **Device host or IP** — required; the address used for direct discovery.
 - **Device name** — optional; filled automatically after the device at that IP is found. If the device moves to a new IP, the plugin updates this row when the old IP is no longer the live address and the same device name is found on the network.
 
-All discovered and saved devices appear in the **Known Kasa Devices** table at the bottom of this configuration page (read-only): name, IoX ID, IoX type, Kasa type (e.g. `DeviceType.Plug`), and IP address.
+All discovered and saved devices appear in the **Known Kasa Devices** table at the bottom of this configuration page (read-only): name, IoX ID, IoX type, Kasa type (e.g. `DeviceType.Plug`), model, power (`Hardwired`, `Battery`, or `Solar`), and IP address. Battery cameras stay on this table while **`ignore_battery_cameras`** is true. A strip outlet **Model** is `Socket <n> for <parent>` instead of `Socket for HS300(US)`. For example, **Bersaglio eisy** at `6c5ab06d8c1602` shows **Model** `Socket 2 for 6c5ab06d8c16`.
 
 #### Extra Discovery Networks
 
@@ -193,6 +197,7 @@ Hub-paired cameras should **not** be added twice (standalone + hub child). If yo
 | Symptom | Likely cause | What to try |
 |--------|----------------|-------------|
 | Notice **Configuration handlers did not finish loading in time; discover was skipped** after a restart where Discover ran | An earlier timeout notice was stored, and a later notice write put it back | Update to this version and restart the Node Server. The notice is posted only when configuration handlers actually time out. |
+| On eisy-ui, the same timeout notice, then **Kasa devices** add fails with missing `change_node_names`, or long poll fails with missing `auto_discover` | eisy-ui does not echo custom parameters, so a first install never finished seeding defaults | Update to this version and restart the Node Server. Configuration now finishes on the first start. |
 | HS300 notice **You need to await update() to access the data** and the strip stays disconnected | Discover reported the HS300 as a plug; the plugin then queried the replacement strip before updating it | Update to this version and restart the Node Server. The strip is updated before model and outlet data are read. |
 | HS300 stays disconnected after Discover, with **Unable to connect** on port 9999 | Discover already opened the HS300 session; converting the plug to a strip opened a second connection and the strip refused it | Update to this version and restart the Node Server. The strip reuses the Discover connection. |
 

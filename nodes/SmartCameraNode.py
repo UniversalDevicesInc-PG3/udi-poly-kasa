@@ -450,6 +450,13 @@ class SmartCameraNode(SmartDeviceNode):
 
     def query(self):
         """Force LAN rediscover for hub-deferred cams missing camera_host, then refresh."""
+        if self._ignored_battery_camera():
+            LOGGER.info(
+                '%s Query skipped; battery camera polling is disabled',
+                self.pfx,
+            )
+            self.reportDrivers()
+            return
         LOGGER.info(f'{self.pfx} enter')
         LOGGER.info(f'{self.pfx} waiting for query results...')
         res = self._run_coro(self._query_a(), 'query/_query_a')
@@ -467,20 +474,38 @@ class SmartCameraNode(SmartDeviceNode):
         self.reportDrivers()
 
     def cmd_set_on(self, command):
+        if self._ignored_battery_camera():
+            LOGGER.info('%s On ignored; battery camera polling is disabled', self.pfx)
+            return
         super().cmd_set_on(command)
 
     def cmd_set_off(self, command):
+        if self._ignored_battery_camera():
+            LOGGER.info('%s Off ignored; battery camera polling is disabled', self.pfx)
+            return
         super().cmd_set_off(command)
 
     def cmd_set_mon(self, command):
         super().cmd_set_mon(command)
 
     def cmd_set_notifications(self, command):
+        if self._ignored_battery_camera():
+            LOGGER.info(
+                '%s Set Notifications ignored; battery camera polling is disabled',
+                self.pfx,
+            )
+            return
         val = int(command.get('value'))
         LOGGER.debug('%s SET_NOTIFICATIONS val=%s', self.pfx, val)
         self.set_notifications(bool(val))
 
     def cmd_set_continuous_recording(self, command):
+        if self._ignored_battery_camera():
+            LOGGER.info(
+                '%s Set 24/7 Capture ignored; battery camera polling is disabled',
+                self.pfx,
+            )
+            return
         val = int(command.get('value'))
         LOGGER.debug('%s SET_CONTINUOUS_RECORDING val=%s', self.pfx, val)
         self.set_continuous_recording(bool(val))

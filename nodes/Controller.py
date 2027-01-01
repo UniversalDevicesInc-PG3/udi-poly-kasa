@@ -60,8 +60,13 @@ from camera_helpers import (
     battery_percent,
     camera_lan_host,
     camera_classified_wired,
+    camera_model_from,
     camera_model_has_battery,
     camera_notifications_enabled,
+    camera_payload_has_battery,
+    camera_power_label,
+    camera_power_source,
+    camera_power_source_from_payload,
     camera_snapshot_alias,
     cloud_devices_to_snapshots,
     dev_has_battery,
@@ -98,6 +103,10 @@ class Controller(Node):
         self.credential_error = False
         self.Parameters      = SafeCustom(self.poly, 'customparams')
         self.handler_params_st = None
+        # Assigned for real in handler_params. Defaults keep Discover / manual
+        # add from AttributeError if configuration never finishes loading.
+        self.change_node_names = False
+        self.auto_discover = True
         self.Data            = Custom(self.poly, 'customdata')
         self.handler_data_st = None
         self.TypedParameters = Custom(poly, 'customtypedparams')
@@ -200,6 +209,8 @@ class Controller(Node):
         self.credentials = kasa.Credentials('none', 'none')
         # Default on: battery/solar cameras drain quickly when polled.
         self.ignore_battery_cameras = True
+        # Raw UDP discovery power/battery keyed by host and normalized MAC.
+        self._camera_discovery_power = {}
         self.manual_devices = None
         self.manual_networks = None
         # TypedData plugin writes: suppress add_manual_devices feedback loop (#25).
@@ -755,9 +766,7 @@ class Controller(Node):
                     continue
                 self._manual_failed_hosts.discard(host)
                 if self.should_ignore_camera(dev=dev):
-                    self._log_ignored_camera(
-                        f'{host} {SmartDeviceNode._dev_desc(dev)}'
-                    )
+                    self._keep_unpolled_camera(dev)
                     await self._close_device_quietly(dev)
                     continue
                 updated = await self.update_dev(dev)
@@ -2977,7 +2986,7 @@ class Controller(Node):
         return node, cfg
 
     def should_ignore_camera(self, dev=None, cfg=None, node=None, snapshot=None):
-        """Skip battery or unclassified cameras while ignore_battery_cameras is on."""
+        """True when a battery/unclassified camera must not be polled."""
         if not self.battery_cameras_ignored():
             return False
         is_camera = (
@@ -2998,9 +3007,145 @@ class Controller(Node):
                 node = known_node
             if cfg is None:
                 cfg = known_cfg
-        return not camera_classified_wired(
+        discovery = self._camera_discovery_record(
             dev=dev, cfg=cfg, node=node, snapshot=snapshot
         )
+        if discovery:
+            snapshot = dict(snapshot or {})
+            snapshot['battery'] = True
+            if discovery.get('power'):
+                snapshot['power'] = discovery.get('power')
+        return not camera_classified_wired(
+            dev=dev,
+            cfg=cfg,
+            node=node,
+            snapshot=snapshot,
+            discovery=discovery,
+        )
+
+    def _camera_discovery_store(self):
+        store = getattr(self, '_camera_discovery_power', None)
+        if not isinstance(store, dict):
+            store = {}
+            self._camera_discovery_power = store
+        return store
+
+    def _note_camera_discovery_power(self, payload, host=None, mac=None):
+        """Remember battery/solar power from a raw discovery or hub child row."""
+        source = camera_power_source_from_payload(payload)
+        if not source:
+            return None
+        record = {'battery': True, 'power': source}
+        store = self._camera_discovery_store()
+        host_key = str(host or '').strip()
+        mac_key = normalize_mac_for_match(mac)
+        if host_key:
+            store[host_key] = record
+        if mac_key:
+            store[mac_key] = record
+        return record
+
+    def _on_discovered_raw(self, raw):
+        """Capture Tapo power fields that python-kasa DiscoveryResult drops."""
+        if not isinstance(raw, dict):
+            return
+        info = raw.get('discovery_response')
+        meta = raw.get('meta') if isinstance(raw.get('meta'), dict) else {}
+        host = meta.get('ip')
+        payload = info
+        mac = None
+        if isinstance(info, dict):
+            result = info.get('result')
+            if isinstance(result, dict):
+                payload = result
+            mac = (payload or {}).get('mac') if isinstance(payload, dict) else None
+            if not host and isinstance(payload, dict):
+                host = payload.get('ip')
+        self._note_camera_discovery_power(payload, host=host, mac=mac)
+        if payload is not info:
+            self._note_camera_discovery_power(info, host=host, mac=mac)
+
+    def _camera_discovery_record(
+        self, dev=None, cfg=None, node=None, snapshot=None
+    ):
+        store = self._camera_discovery_store()
+        if not store:
+            return None
+        keys = []
+        if isinstance(snapshot, dict):
+            keys.extend([
+                normalize_mac_for_match(snapshot.get('mac')),
+                snapshot.get('host'),
+            ])
+        if isinstance(cfg, dict):
+            keys.extend([
+                normalize_mac_for_match(cfg.get('mac')),
+                cfg.get('host'),
+                cfg.get('camera_host'),
+            ])
+        if node is not None:
+            node_cfg = getattr(node, 'cfg', None) or {}
+            keys.extend([
+                normalize_mac_for_match(node_cfg.get('mac')),
+                getattr(node, 'host', None),
+                node_cfg.get('host'),
+                node_cfg.get('camera_host'),
+            ])
+        if dev is not None:
+            try:
+                keys.append(normalize_mac_for_match(getattr(dev, 'mac', None)))
+            except Exception:
+                pass
+            keys.append(getattr(dev, 'host', None))
+        for key in keys:
+            text = str(key or '').strip()
+            if text and text in store:
+                return store[text]
+            mac_key = normalize_mac_for_match(text)
+            if mac_key and mac_key in store:
+                return store[mac_key]
+        return None
+
+    def _apply_camera_power_cfg(self, cfg, dev=None, snapshot=None):
+        """Persist battery/power on camera cfg from discovery or hub fields."""
+        if not isinstance(cfg, dict) or not self._is_camera_cfg(cfg):
+            return cfg
+        discovery = self._camera_discovery_record(
+            dev=dev, cfg=cfg, snapshot=snapshot
+        )
+        source = camera_power_source(
+            dev=dev, cfg=cfg, snapshot=snapshot, discovery=discovery
+        )
+        if source:
+            cfg['power'] = source
+            cfg['battery'] = True
+        elif (
+            (isinstance(snapshot, dict) and snapshot.get('battery'))
+            or camera_model_has_battery(cfg.get('model'))
+            or (dev is not None and dev_has_battery(dev))
+        ):
+            cfg['battery'] = True
+        return cfg
+
+    def _persist_known_camera_power(self, cfg=None, node=None, dev=None, snapshot=None):
+        """Save battery/power on a known camera cfg without polling."""
+        if node is not None and not isinstance(cfg, dict):
+            cfg = getattr(node, 'cfg', None)
+        if not isinstance(cfg, dict) or not self._is_camera_cfg(cfg):
+            return False
+        before = (cfg.get('battery'), cfg.get('power'))
+        self._apply_camera_power_cfg(cfg, dev=dev, snapshot=snapshot)
+        if (cfg.get('battery'), cfg.get('power')) == before:
+            return False
+        try:
+            self.save_cfg(cfg)
+        except Exception:
+            LOGGER.error(
+                'save_cfg after camera power persist failed for %s',
+                cfg.get('address') or cfg.get('mac') or '?',
+                exc_info=True,
+            )
+        return True
 
     async def _note_camera_udp_host(self, dev):
         """Save a changed camera LAN IP from a UDP discovery reply.
@@ -3018,6 +3163,7 @@ class Controller(Node):
             return False
         if not isinstance(cfg, dict):
             cfg = getattr(node, 'cfg', None) if node is not None else None
+        self._persist_known_camera_power(cfg=cfg, node=node, dev=dev)
         hub_host = None
         if node is not None:
             primary = getattr(node, 'primary_node', None)
@@ -3082,50 +3228,80 @@ class Controller(Node):
 
     def _log_ignored_camera(self, label):
         LOGGER.info(
-            'Ignoring battery or unclassified camera %s '
+            'Not polling battery or unclassified camera %s '
             '(ignore_battery_cameras=true)',
             label,
         )
 
-    def _purge_ignored_battery_cameras(self):
-        """Remove battery/unclassified camera nodes and saved cfg."""
-        if not self.battery_cameras_ignored():
-            return
-        seen = set()
+    def _cfg_from_discovered_camera(self, dev, parent=None, hub_deferred=False):
+        """Build camera cfg from discovery identity; does not poll."""
+        mac = self._dev_attr(dev, 'mac')
+        if not mac:
+            return None
+        address = get_valid_node_address(mac)
+        existing = self.get_device_cfg(self.smac(mac)) or {}
+        if not isinstance(existing, dict):
+            existing = {}
+        model = self._dev_model(dev) or existing.get('model')
+        alias = camera_snapshot_alias(dev)
+        name = alias or existing.get('name') or self._dev_default_name(dev)
+        host = str(self._dev_attr(dev, 'host') or existing.get('host') or '')
+        cfg = dict(existing)
+        cfg.update({
+            'type': 'DeviceType.Camera',
+            'name': get_valid_node_name(name),
+            'host': host,
+            'mac': mac,
+            'model': model,
+            'address': address,
+        })
+        device_id = self._dev_attr(dev, 'device_id')
+        if device_id:
+            cfg['device_id'] = device_id
+        if parent is not None and parent is not self:
+            cfg['hub_parent'] = parent.address
+            if hub_deferred:
+                cfg['hub_deferred'] = True
+                if host:
+                    cfg['camera_host'] = host
+        self._apply_camera_power_cfg(cfg, dev=dev)
+        return cfg
+
+    def _keep_unpolled_camera(self, dev, parent=None, hub_deferred=False):
+        """Remember and add a battery camera node without polling it."""
+        if parent is None and self._tapo_hub_known():
+            hub = self._get_hub_node()
+            if hub is not None:
+                parent = hub
+                hub_deferred = True
+        cfg = self._cfg_from_discovered_camera(
+            dev, parent=parent, hub_deferred=hub_deferred
+        )
+        if not cfg:
+            return False
+        self._log_ignored_camera(
+            cfg.get('name') or SmartDeviceNode._dev_desc(dev)
+        )
         try:
-            addresses = list(self.poly.getNodes() or [])
+            self.save_cfg(cfg)
         except Exception:
-            addresses = []
-        for address in addresses:
-            node = self.poly.getNode(address)
-            if node is None or not self.should_ignore_camera(node=node):
-                continue
-            seen.add(str(address).lower())
-            LOGGER.warning(
-                'Removing ignored camera node %s (%s)',
-                getattr(node, 'name', address),
-                address,
+            LOGGER.error(
+                'save_cfg for unpolled camera %s failed',
+                cfg.get('address'),
+                exc_info=True,
             )
-            self.remove_device_node(address, wait_for_pg3=False)
-        data = getattr(self, 'Data', None)
-        if data is None:
-            return
-        for key in list(data):
-            cfg = self.get_device_cfg(key)
-            if not self.should_ignore_camera(cfg=cfg):
-                continue
-            address = self._cfg_iox_address(cfg)
-            if address and address in seen:
-                continue
-            LOGGER.warning(
-                'Removing ignored camera cfg %s (%s)',
-                (cfg or {}).get('name') or key,
-                address or key,
+        address = cfg.get('address')
+        if address and self.poly.getNode(address) is None:
+            self.queue_device_add(
+                parent=parent,
+                cfg=cfg,
+                hub_deferred=hub_deferred,
             )
-            if address and self.poly.getNode(address) is not None:
-                self.remove_device_node(address, wait_for_pg3=False)
-            else:
-                self.delete_cfg(cfg)
+        return True
+
+    def _purge_ignored_battery_cameras(self):
+        """Keep battery camera nodes and cfg; polling stays disabled separately."""
+        return
 
     def _cfg_iox_address(self, cfg):
         """Return the IoX node address for saved cfg (MAC-based when needed)."""
@@ -3169,16 +3345,25 @@ class Controller(Node):
             desc,
         )
 
-    @staticmethod
-    def _camera_discover_snapshot(dev):
-        return {
+    def _camera_discover_snapshot(self, dev):
+        discovery = self._camera_discovery_record(dev=dev)
+        source = camera_power_source(dev=dev, discovery=discovery)
+        battery = bool(
+            source
+            or (discovery or {}).get('battery')
+            or dev_has_battery(dev)
+        )
+        snap = {
             'mac': dev.mac,
             'host': dev.host,
             'model': dev.model,
             'alias': camera_snapshot_alias(dev),
             'device_id': getattr(dev, 'device_id', None),
-            'battery': dev_has_battery(dev),
+            'battery': battery,
         }
+        if source:
+            snap['power'] = source
+        return snap
 
     def _hub_child_cfg_snapshot(self, cfg):
         name = (cfg.get('name') or '').strip()
@@ -3188,16 +3373,22 @@ class Controller(Node):
             if name and not is_auto_generated_camera_name(name, model)
             else None
         )
-        return {
+        snap = {
             'mac': cfg.get('mac'),
             'host': cfg.get('host'),
             'model': model,
             'alias': alias,
             'device_id': cfg.get('device_id'),
             'battery': bool(
-                cfg.get('battery') or camera_model_has_battery(model)
+                cfg.get('battery')
+                or camera_payload_has_battery(cfg)
+                or camera_model_has_battery(model)
             ),
         }
+        source = camera_power_source(cfg=cfg)
+        if source:
+            snap['power'] = source
+        return snap
 
     def _cfg_for_address(self, address):
         """Return saved cfg for an IoX node address."""
@@ -3298,8 +3489,6 @@ class Controller(Node):
             nodedef = str(meta.get('nodeDefId') or '')
             if not nodedef.startswith('SmartCamera_'):
                 continue
-            if nodedef.endswith('_B') and self.battery_cameras_ignored():
-                continue
             primary = str(meta.get('primaryNode') or '').strip().lower()
             if primary != str(hub_address).lower():
                 continue
@@ -3314,8 +3503,6 @@ class Controller(Node):
             if cfg is None:
                 cfg = self._orphan_hub_camera_cfg_from_meta(meta, hub_address)
             if cfg is None:
-                continue
-            if self.should_ignore_camera(cfg=cfg):
                 continue
             cfg = dict(cfg)
             self._upgrade_hub_child_cfg_name(cfg)
@@ -3460,8 +3647,6 @@ class Controller(Node):
             cfg = self.get_device_cfg(key)
             if not is_hub_child_camera_cfg(cfg):
                 continue
-            if self.should_ignore_camera(cfg=cfg):
-                continue
             mac = cfg.get('mac')
             if not mac:
                 continue
@@ -3496,8 +3681,6 @@ class Controller(Node):
             node_cfg = getattr(node, 'cfg', None) or {}
             if str(node_cfg.get('hub_parent', '')).lower() != hub_address:
                 continue
-            if self.should_ignore_camera(node=node, cfg=node_cfg):
-                continue
             nodes.append(node)
         nodes.sort(key=lambda n: getattr(n, 'address', ''))
         return nodes
@@ -3509,7 +3692,6 @@ class Controller(Node):
             self._upgrade_hub_child_cfg_name(cfg)
             if self.should_ignore_camera(cfg=cfg):
                 self._log_ignored_camera(cfg.get('name') or cfg.get('address'))
-                return
         parent = self
         hub_parent = cfg.get('hub_parent') if cfg else None
         if hub_parent:
@@ -3558,8 +3740,6 @@ class Controller(Node):
         merged = 0
         for snap in snapshots:
             if not isinstance(snap, dict):
-                continue
-            if self.should_ignore_camera(snapshot=snap, cfg=snap):
                 continue
             mac = snap.get('mac')
             if not mac:
@@ -3638,8 +3818,6 @@ class Controller(Node):
             node = self.poly.getNode(addr)
             if node is None or not getattr(node, 'id', '').startswith('SmartCamera_'):
                 continue
-            if self.should_ignore_camera(node=node):
-                continue
             cfg = getattr(node, 'cfg', None) or {}
             if not is_hub_deferred_camera_cfg(cfg):
                 continue
@@ -3665,6 +3843,7 @@ class Controller(Node):
                 return
             if self.should_ignore_camera(dev=dev):
                 await self._note_camera_udp_host(dev)
+                self._keep_unpolled_camera(dev)
                 return
             if await self._touch_hub_deferred_camera_from_lan(dev):
                 keep_dev = True
@@ -3716,6 +3895,7 @@ class Controller(Node):
                         target=target,
                         discovery_timeout=timeout,
                         on_discovered=self._on_hub_deferred_lan_rediscover,
+                        on_discovered_raw=self._on_discovered_raw,
                     )
                 except Exception as ex:
                     LOGGER.warning(
@@ -3748,24 +3928,34 @@ class Controller(Node):
         if not isinstance(entry, dict):
             return False
         model = entry.get('device_model') or entry.get('model')
+        discovery = self._camera_discovery_record(
+            snapshot={'mac': entry.get('mac'), 'host': entry.get('host')}
+        )
+        source = camera_power_source(snapshot=entry, discovery=discovery)
         snap = {
+            'mac': entry.get('mac'),
             'model': model,
             'battery': bool(
-                entry.get('battery') or camera_model_has_battery(model)
+                entry.get('battery')
+                or source
+                or camera_model_has_battery(model)
             ),
         }
+        if source:
+            snap['power'] = source
         cfg = {
             'type': 'DeviceType.Camera',
             'model': model,
+            'mac': entry.get('mac'),
             'battery': snap['battery'],
         }
+        if source:
+            cfg['power'] = source
         return self.should_ignore_camera(snapshot=snap, cfg=cfg)
 
     def _remember_cloud_camera_aliases(self, cloud_cameras):
         for entry in cloud_cameras or []:
             if not isinstance(entry, dict):
-                continue
-            if self._cloud_roster_camera_ignored(entry):
                 continue
             alias = str(entry.get('alias') or '').strip()
             model = entry.get('device_model')
@@ -3782,16 +3972,16 @@ class Controller(Node):
         """Seed alias cache and deferred hub adoption from Tapo cloud roster."""
         if not cloud_cameras:
             return
-        kept = [
+        kept = list(cloud_cameras)
+        skipped = [
             entry for entry in cloud_cameras
-            if not self._cloud_roster_camera_ignored(entry)
+            if self._cloud_roster_camera_ignored(entry)
         ]
-        skipped = len(cloud_cameras) - len(kept)
         if skipped:
             LOGGER.info(
-                'Skipping %s battery or unclassified cloud camera(s) '
-                '(ignore_battery_cameras=true)',
-                skipped,
+                'Keeping %s battery or unclassified cloud camera(s) '
+                'without polling (ignore_battery_cameras=true)',
+                len(skipped),
             )
         if not kept:
             return
@@ -4295,6 +4485,7 @@ class Controller(Node):
             return False
         if self.should_ignore_camera(dev=dev):
             await self._note_camera_udp_host(dev)
+            self._keep_unpolled_camera(dev)
             return False
         existing = self._existing_node_for_dev(dev)
         if existing is None:
@@ -4387,9 +4578,9 @@ class Controller(Node):
             return False
         if self.should_ignore_camera(dev=dev):
             await self._note_camera_udp_host(dev)
-            self._log_ignored_camera(SmartDeviceNode._dev_desc(dev))
+            self._keep_unpolled_camera(dev)
             await self._close_device_quietly(dev)
-            return False
+            return True
         self._discover_batch.append(dev)
         LOGGER.debug(f'buffered discover device: {SmartDeviceNode._dev_desc(dev)}')
         return True
@@ -4409,7 +4600,7 @@ class Controller(Node):
             elif dt == 'DeviceType.Camera':
                 if self.should_ignore_camera(dev=dev):
                     await self._note_camera_udp_host(dev)
-                    self._log_ignored_camera(SmartDeviceNode._dev_desc(dev))
+                    self._keep_unpolled_camera(dev)
                     await self._close_device_quietly(dev)
                     continue
                 cameras.append(dev)
@@ -4439,9 +4630,9 @@ class Controller(Node):
         LOGGER.debug(f"enter: {dev}")
         if self.should_ignore_camera(dev=dev):
             await self._note_camera_udp_host(dev)
-            self._log_ignored_camera(SmartDeviceNode._dev_desc(dev))
+            self._keep_unpolled_camera(dev)
             await self._close_device_quietly(dev)
-            return False
+            return True
         if self.should_skip_standalone_camera_discover(dev):
             LOGGER.debug(
                 'Skipping standalone camera discover; managed as hub child: %s',
@@ -4486,7 +4677,8 @@ class Controller(Node):
             timeout=self.discover_timeout,
             discovery_packets=10,
             target=target,
-            on_discovered=self.discover_add_device
+            on_discovered=self.discover_add_device,
+            on_discovered_raw=self._on_discovered_raw,
             )
         await self._process_discover_batch()
         # make sure all we know about are added in case they didn't respond this time.
@@ -4497,8 +4689,6 @@ class Controller(Node):
             if cfg is None:
                 continue
             if self.should_skip_standalone_camera_cfg(cfg):
-                continue
-            if self.should_ignore_camera(cfg=cfg):
                 continue
             if is_hub_child_camera_cfg(cfg):
                 LOGGER.debug(
@@ -4565,7 +4755,7 @@ class Controller(Node):
                 return False
             if self.should_ignore_camera(dev=dev):
                 await self._note_camera_udp_host(dev)
-                self._log_ignored_camera(SmartDeviceNode._dev_desc(dev))
+                self._keep_unpolled_camera(dev)
                 return False
             if self.should_skip_standalone_camera_discover(dev):
                 LOGGER.debug(
@@ -4655,6 +4845,7 @@ class Controller(Node):
                 host,
                 credentials=self._kasa_credentials(),
                 discovery_timeout=self.discover_single_timeout,
+                on_discovered_raw=self._on_discovered_raw,
             )
         except kasa.UnsupportedDeviceError as ex:
             LOGGER.info(
@@ -4724,7 +4915,8 @@ class Controller(Node):
         await kasa.Discover.discover(
             credentials=self._kasa_credentials(),
             target=target,
-            on_discovered=self.discover_new_add_device
+            on_discovered=self.discover_new_add_device,
+            on_discovered_raw=self._on_discovered_raw,
             )
 
     def _node_identity_key(self, dev=None, cfg=None):
@@ -4780,12 +4972,6 @@ class Controller(Node):
         camera_snapshot=None,
     ):
         LOGGER.debug(f'enter: dev={dev}')
-        if self.should_ignore_camera(dev=dev, cfg=cfg, snapshot=camera_snapshot):
-            self._log_ignored_camera(
-                (cfg or {}).get('name')
-                or SmartDeviceNode._dev_desc(dev)
-            )
-            return False
         if parent is None:
             parent = self
         if cfg is not None and cfg.get('hub_parent'):
@@ -4853,8 +5039,9 @@ class Controller(Node):
                 cfg['hub_parent'] = parent.address
                 if hub_deferred:
                     cfg['hub_deferred'] = True
-                    if dev_has_battery(dev) or camera_model_has_battery(dev.model):
-                        cfg['battery'] = True
+                    self._apply_camera_power_cfg(
+                        cfg, dev=dev, snapshot=camera_snapshot
+                    )
                     lan_host = camera_lan_host(cfg=cfg, dev=dev, hub_host=parent.host)
                     if lan_host:
                         cfg['camera_host'] = lan_host
@@ -4869,8 +5056,9 @@ class Controller(Node):
             cfg = self._upgrade_strip_cfg_if_needed(cfg, dev=dev)
             if is_hub_child_camera_cfg(cfg) and cfg.get('mac'):
                 cfg['address'] = get_valid_node_address(cfg['mac'])
-                if camera_model_has_battery(cfg.get('model')):
-                    cfg['battery'] = True
+                self._apply_camera_power_cfg(
+                    cfg, dev=dev, snapshot=camera_snapshot
+                )
                 cfg['name'] = self._preferred_hub_camera_name(
                     dev=dev,
                     cfg=cfg,
@@ -4915,6 +5103,22 @@ class Controller(Node):
         if cfg['name'] is None:
             LOGGER.error(f'Refusing to add node with name None!')
             return False
+        if self._is_camera_cfg(cfg) and self.should_ignore_camera(
+            dev=dev, cfg=cfg, snapshot=camera_snapshot
+        ):
+            self._apply_camera_power_cfg(
+                cfg, dev=dev, snapshot=camera_snapshot
+            )
+            try:
+                self.save_cfg(cfg)
+            except Exception:
+                LOGGER.error(
+                    'save_cfg for unpolled camera %s failed',
+                    cfg.get('address'),
+                    exc_info=True,
+                )
+            # Keep the IoX node, but do not attach a live session to poll.
+            dev = None
         try:
             if cfg['type'] == 'SmartPlug' or cfg['type'] == 'DeviceType.Plug':
                 self.add_node(cfg['address'],SmartPlugNode(self, parent.address, cfg['address'], cfg['name'], dev=dev, cfg=cfg))
@@ -4933,6 +5137,9 @@ class Controller(Node):
             elif cfg['type'] == 'SmartLightStrip' or cfg['type'] == 'DeviceType.LightStrip':
                 self.add_node(cfg['address'],SmartLightStripNode(self, parent.address, cfg['address'], cfg['name'], dev=dev, cfg=cfg))
             elif cfg['type'] == 'SmartCamera' or cfg['type'] == 'DeviceType.Camera':
+                self._apply_camera_power_cfg(
+                    cfg, dev=dev, snapshot=camera_snapshot
+                )
                 self.add_node(
                     cfg['address'],
                     SmartCameraNode(
@@ -4959,8 +5166,9 @@ class Controller(Node):
             self._remember_session_node(node, dev=dev, cfg=cfg)
             if is_hub_child_camera_cfg(cfg):
                 node_cfg = getattr(node, 'cfg', None) or cfg
-                if camera_model_has_battery(node_cfg.get('model')):
-                    node_cfg['battery'] = True
+                self._apply_camera_power_cfg(
+                    node_cfg, dev=dev, snapshot=camera_snapshot
+                )
                 try:
                     self.save_cfg(node_cfg)
                 except Exception:
@@ -5297,6 +5505,21 @@ class Controller(Node):
             for info in child_info.get('child_device_list') or []:
                 if not isinstance(info, dict):
                     continue
+                self._note_camera_discovery_power(
+                    info,
+                    host=info.get('ipaddr') or info.get('ip'),
+                    mac=info.get('mac') or info.get('hw_id'),
+                )
+                mac = info.get('mac') or info.get('hw_id')
+                if mac:
+                    child_cfg = self.get_device_cfg(self.smac(mac))
+                    if child_cfg is None:
+                        child_cfg = self.get_device_cfg(
+                            get_valid_node_address(mac)
+                        )
+                    self._persist_known_camera_power(
+                        cfg=child_cfg, snapshot=info
+                    )
                 alias = hub_child_list_alias(
                     [info],
                     mac=info.get('mac') or info.get('hw_id'),
@@ -5783,13 +6006,13 @@ class Controller(Node):
             )
             self.poly.restart()
 
-    def handler_params(self,params):
-        LOGGER.debug('enter: Loading typed data now %s', redact_sensitive_params(params))
-        self.Parameters.load(params)
-        #
-        # Make sure params exist
-        #
-        defaults = {
+    def _params_echoed(self):
+        """PG3 echoes customparams after a set. eisy-ui acks and does not."""
+        init = getattr(self.poly, 'pg3init', None) or {}
+        return not bool(init.get('isEisyui'))
+
+    def _param_defaults(self):
+        return {
             "change_node_names": "false",
             # Nested python-kasa (TPAP) is the default install path as of 3.3.31.
             "dev_python_kasa": "true",
@@ -5801,10 +6024,25 @@ class Controller(Node):
             'user': '',
             'password': "",
         }
-        for param in defaults:
-            if params is None or not param in params:
-                self.Parameters[param] = defaults[param]
+
+    def handler_params(self,params):
+        LOGGER.debug('enter: Loading typed data now %s', redact_sensitive_params(params))
+        if params is None:
+            params = {}
+        self.Parameters.load(params)
+        #
+        # Make sure params exist
+        #
+        defaults = self._param_defaults()
+        missing = [param for param in defaults if param not in params]
+        if missing:
+            if self._params_echoed():
+                self.Parameters[missing[0]] = defaults[missing[0]]
                 return
+            # eisy-ui does not echo customparams, so seed every missing
+            # default and continue in this same pass.
+            for param in missing:
+                self.Parameters[param] = defaults[param]
         # Upgrades that still have pre-TPAP branch defaults: move to the
         # install.sh pin so sync does not wipe the nested TPAP clone.
         br = str(self.Parameters.get('dev_python_kasa_branch') or '').strip()
@@ -5819,7 +6057,8 @@ class Controller(Node):
                 self.Parameters.get('dev_python_kasa_repo')
             )
             self.Parameters['dev_python_kasa_branch'] = tpap_branch
-            return
+            if self._params_echoed():
+                return
         #
         # Move Old Params with just the mac to Data
         # Wait for data to be loaded.
@@ -5833,12 +6072,13 @@ class Controller(Node):
             LOGGER.error("Timed out waiting for data to be loaded")
             #self.exit()
 
-        for param in self.Parameters:
-            if not (param in defaults):
-                data = self.Parameters[param]
-                LOGGER.debug(f'Transfering from parms to data: {data}')
-                self.save_cfg(self.cfg_to_dict(data))
-                self.Parameters.delete(param)
+        extras = [param for param in list(self.Parameters) if param not in defaults]
+        for param in extras:
+            data = self.Parameters[param]
+            LOGGER.debug(f'Transfering from parms to data: {data}')
+            self.save_cfg(self.cfg_to_dict(data))
+            self.Parameters.delete(param)
+            if self._params_echoed():
                 return
 
         self.change_node_names = True if self.Parameters['change_node_names'] == 'true' else False
@@ -6011,6 +6251,70 @@ class Controller(Node):
             return str(device_type)
         return ''
 
+    def _is_strip_socket_record(self, rec):
+        rec = rec or {}
+        kasa_type = str(rec.get('kasa_type') or '')
+        node_type = str(rec.get('type') or '')
+        address = rec.get('address') or rec.get('id')
+        return (
+            kasa_type in ('SmartStripPlug', 'DeviceType.StripSocket')
+            or node_type.startswith('SmartStripPlug_')
+            or is_strip_child_address(address)
+        )
+
+    def _strip_socket_number(self, address):
+        address = str(address or '').lower()
+        if not is_strip_child_address(address):
+            return None
+        return int(address[-2:])
+
+    def _strip_socket_model_label(self, address):
+        """Config-table Model for a strip outlet, e.g. ``Socket 2 for 6c5ab06d8c16``."""
+        address = str(address or '').lower()
+        number = self._strip_socket_number(address)
+        parent = address[:-2] if number else ''
+        if number and parent:
+            return f'Socket {number} for {parent}'
+        return ''
+
+    def _record_model_label(self, node, cfg):
+        cfg = cfg or {}
+        address = getattr(node, 'address', None) if node is not None else None
+        address = address or cfg.get('address')
+        rec = {
+            'type': self._record_type_label(node, cfg),
+            'kasa_type': self._record_kasa_type_label(node, cfg),
+            'address': address,
+            'id': address,
+        }
+        if self._is_strip_socket_record(rec):
+            label = self._strip_socket_model_label(address)
+            if label:
+                return label
+        model = camera_model_from(
+            dev=getattr(node, 'dev', None) if node is not None else None,
+            cfg=cfg,
+            node=node,
+        )
+        if model:
+            return model
+        return str(cfg.get('model') or '')
+
+    def _record_power_label(self, node, cfg):
+        cfg = cfg or {}
+        is_camera = self._is_camera_cfg(cfg) or self._is_camera_node(node)
+        discovery = None
+        if is_camera:
+            discovery = self._camera_discovery_record(cfg=cfg, node=node)
+        model = self._record_model_label(node, cfg)
+        return camera_power_label(
+            model=model or None,
+            cfg=cfg,
+            node=node,
+            discovery=discovery,
+            is_camera=is_camera,
+        )
+
     def _remember_manual_host_lookup(self, host, dev):
         """Cache name/MAC for a manual IP so typed rows can fill before IoX host sync."""
         host = str(host or '').strip()
@@ -6046,6 +6350,8 @@ class Controller(Node):
                 'type': self._record_type_label(node, cfg),
                 'kasa_type': self._record_kasa_type_label(node, cfg),
                 'host': str(host or ''),
+                'model': self._record_model_label(node, cfg),
+                'power': self._record_power_label(node, cfg),
                 'address': addr,
                 'mac': cfg.get('mac'),
                 'device_id': cfg.get('device_id'),
@@ -6068,6 +6374,8 @@ class Controller(Node):
                 'type': self._record_type_label(None, cfg),
                 'kasa_type': self._record_kasa_type_label(None, cfg),
                 'host': str(cfg.get('host') or ''),
+                'model': self._record_model_label(None, cfg),
+                'power': self._record_power_label(None, cfg),
                 'address': addr,
                 'mac': cfg.get('mac'),
                 'device_id': cfg.get('device_id'),
@@ -6189,6 +6497,8 @@ class Controller(Node):
                     str(r.get('type') or ''),
                     str(r.get('kasa_type') or ''),
                     str(r.get('host') or ''),
+                    str(r.get('model') or ''),
+                    str(r.get('power') or ''),
                 )
                 for r in records
             )
@@ -6210,16 +6520,18 @@ class Controller(Node):
             '<h3>Known Kasa Devices</h3>',
             '<p>All devices discovered or saved by this node server (read-only).</p>',
             '<table border="1" cellpadding="4" cellspacing="0">',
-            '<thead><tr><th>Name</th><th>ID</th><th>Type</th><th>Kasa Type</th><th>IP Address</th></tr></thead>',
+            '<thead><tr><th>Name</th><th>ID</th><th>Type</th><th>Kasa Type</th><th>Model</th><th>Power</th><th>IP Address</th></tr></thead>',
             '<tbody>',
         ]
         for rec in sorted(records, key=lambda r: (str(r.get('name') or '')).lower()):
             html_parts.append(
-                '<tr><td>{name}</td><td>{id_}</td><td>{type_}</td><td>{kasa_type}</td><td>{host}</td></tr>'.format(
+                '<tr><td>{name}</td><td>{id_}</td><td>{type_}</td><td>{kasa_type}</td><td>{model}</td><td>{power}</td><td>{host}</td></tr>'.format(
                     name=html.escape(str(rec.get('name') or '')),
                     id_=html.escape(str(rec.get('id') or '')),
                     type_=html.escape(str(rec.get('type') or '')),
                     kasa_type=html.escape(str(rec.get('kasa_type') or '')),
+                    model=html.escape(str(rec.get('model') or '')),
+                    power=html.escape(str(rec.get('power') or '')),
                     host=html.escape(str(rec.get('host') or '')),
                 )
             )

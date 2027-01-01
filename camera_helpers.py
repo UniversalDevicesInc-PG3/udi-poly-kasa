@@ -10,9 +10,13 @@ from strip_models import normalize_model
 HUB_CHILD_CAMERA_TYPES = frozenset({'SmartCamera', 'DeviceType.Camera'})
 TAPO_CLOUD_CAMERA_TYPE = 'SMART.IPCAMERA'
 
-# Tapo solar/battery cameras that expose Battery only after a full update().
+# Fallback when discovery/hub power fields are missing (cloud roster, saved cfg).
 SOLAR_BATTERY_CAMERA_MODELS = frozenset({
     'C400',
+    'C401',
+    'C402',
+    'C403',
+    'C410',
     'C420',
     'C425',
     'C460',
@@ -25,6 +29,7 @@ SOLAR_BATTERY_CAMERA_MODELS = frozenset({
     'C675',
     'C675D',
 })
+_BATTERY_POWER_VALUES = frozenset({'BATTERY', 'SOLAR'})
 
 
 def module_of_type(dev, module_cls):
@@ -47,10 +52,161 @@ def camera_model_has_battery(model):
     return normalize_model(model) in SOLAR_BATTERY_CAMERA_MODELS
 
 
+def _power_payload_dicts(payload):
+    """Yield dicts that may carry Tapo power / battery fields."""
+    if not isinstance(payload, dict):
+        return
+    yield payload
+    for key in ('result', 'basic_info', 'device_info', 'getDeviceInfo'):
+        nested = payload.get(key)
+        if isinstance(nested, dict):
+            yield nested
+            inner = nested.get('basic_info') or nested.get('device_info')
+            if isinstance(inner, dict):
+                yield inner
+            decrypted = nested.get('decrypted_data')
+            if isinstance(decrypted, dict):
+                yield decrypted
+    decrypted = payload.get('decrypted_data')
+    if isinstance(decrypted, dict):
+        yield decrypted
+
+
+def _battery_field_present(value):
+    """True when a battery_* field is present and not an explicit empty/zero."""
+    if value in (None, '', False):
+        return False
+    if value in (0, '0'):
+        return False
+    return True
+
+
+def camera_power_source_from_payload(payload):
+    """Return SOLAR, BATTERY, or None from discovery / hub / sys_info fields."""
+    solar = False
+    battery = False
+    for data in _power_payload_dicts(payload):
+        for key in ('power', 'power_mode'):
+            value = str(data.get(key) or '').strip().upper()
+            if value == 'SOLAR':
+                solar = True
+            elif value == 'BATTERY':
+                battery = True
+        if data.get('battery_percent') is not None:
+            battery = True
+        if _battery_field_present(data.get('battery_installed')):
+            battery = True
+    if solar:
+        return 'SOLAR'
+    if battery:
+        return 'BATTERY'
+    return None
+
+
+def camera_payload_has_battery(payload):
+    """True when a Tapo payload reports battery or solar power."""
+    return camera_power_source_from_payload(payload) in _BATTERY_POWER_VALUES
+
+
+def _dev_payloads_without_update(dev):
+    """Discovery / cached payloads that do not require await update()."""
+    payloads = []
+    if dev is None:
+        return payloads
+    for attr in ('_discovery_info', '_child_info_from_parent'):
+        value = getattr(dev, attr, None)
+        if isinstance(value, dict):
+            payloads.append(value)
+    last = getattr(dev, '_last_update', None)
+    if isinstance(last, dict) and last:
+        payloads.append(last)
+        try:
+            sys_info = getattr(dev, 'sys_info', None)
+        except Exception:
+            sys_info = None
+        if isinstance(sys_info, dict):
+            payloads.append(sys_info)
+    return payloads
+
+
+def camera_power_source_from_dev(dev):
+    """Power source from already-available device payloads; never polls."""
+    solar = False
+    battery = False
+    for payload in _dev_payloads_without_update(dev):
+        source = camera_power_source_from_payload(payload)
+        if source == 'SOLAR':
+            solar = True
+        elif source == 'BATTERY':
+            battery = True
+    if solar:
+        return 'SOLAR'
+    if battery:
+        return 'BATTERY'
+    return None
+
+
+def camera_power_source(dev=None, cfg=None, node=None, snapshot=None, discovery=None):
+    """Best-effort SOLAR / BATTERY from discovery, cfg, snapshot, or device."""
+    for payload in (discovery, snapshot, cfg):
+        source = camera_power_source_from_payload(payload)
+        if source:
+            return source
+        if isinstance(payload, dict):
+            saved = str(payload.get('power') or '').strip().upper()
+            if saved in _BATTERY_POWER_VALUES:
+                return saved
+    if node is not None:
+        node_cfg = getattr(node, 'cfg', None) or {}
+        source = camera_power_source_from_payload(node_cfg)
+        if source:
+            return source
+        saved = str(node_cfg.get('power') or '').strip().upper()
+        if saved in _BATTERY_POWER_VALUES:
+            return saved
+        if dev is None:
+            dev = getattr(node, 'dev', None)
+    return camera_power_source_from_dev(dev)
+
+
+def camera_power_label(
+    *,
+    model=None,
+    cfg=None,
+    node=None,
+    snapshot=None,
+    discovery=None,
+    is_camera=True,
+):
+    """Config-table Power column: Hardwired, Battery, Solar, or Unknown."""
+    if not is_camera:
+        return 'Hardwired'
+    source = camera_power_source(
+        cfg=cfg, node=node, snapshot=snapshot, discovery=discovery
+    )
+    if source == 'SOLAR':
+        return 'Solar'
+    if source == 'BATTERY':
+        return 'Battery'
+    if isinstance(cfg, dict) and cfg.get('battery'):
+        return 'Battery'
+    if isinstance(snapshot, dict) and snapshot.get('battery'):
+        return 'Battery'
+    if node is not None and str(getattr(node, 'id', '') or '').endswith('_B'):
+        return 'Battery'
+    if camera_model_has_battery(model):
+        return 'Battery'
+    if model:
+        return 'Hardwired'
+    return 'Unknown'
+
+
 def dev_has_battery(dev):
-    """True when the device exposes a smartcam Battery module."""
+    """True when the device reports battery/solar power or a Battery module."""
     if dev is None:
         return False
+    if camera_power_source_from_dev(dev):
+        return True
     try:
         from kasa.smartcam.modules import Battery
     except ImportError:
@@ -459,7 +615,8 @@ def cloud_device_to_snapshot(entry):
         'model': model,
         'alias': alias,
         'device_id': device_id,
-        'battery': camera_model_has_battery(model),
+        'battery': camera_model_has_battery(model) or camera_payload_has_battery(entry),
+        'power': camera_power_source_from_payload(entry),
         'cloud': True,
     }
 
@@ -484,7 +641,13 @@ def merge_camera_snapshots(existing, new):
             continue
         if key == 'host' and merged.get('host'):
             continue
+        if key == 'battery' and merged.get('battery') and not value:
+            continue
+        if key == 'power' and merged.get('power') == 'SOLAR' and value != 'SOLAR':
+            continue
         merged[key] = value
+    if merged.get('power') in _BATTERY_POWER_VALUES:
+        merged['battery'] = True
     return merged
 
 
@@ -576,21 +739,37 @@ def camera_model_from(dev=None, cfg=None, node=None, snapshot=None):
     return None
 
 
-def camera_has_battery_signal(dev=None, cfg=None, node=None, snapshot=None):
-    """True when model, cfg, node type, or Battery module says battery/solar."""
+def camera_has_battery_signal(
+    dev=None, cfg=None, node=None, snapshot=None, discovery=None
+):
+    """True when model, cfg, node type, discovery, or Battery module says battery/solar."""
+    if camera_power_source(
+        dev=dev, cfg=cfg, node=node, snapshot=snapshot, discovery=discovery
+    ):
+        return True
+    if camera_payload_has_battery(discovery):
+        return True
     if isinstance(snapshot, dict) and (
-        snapshot.get('battery') or camera_model_has_battery(snapshot.get('model'))
+        snapshot.get('battery')
+        or camera_payload_has_battery(snapshot)
+        or camera_model_has_battery(snapshot.get('model'))
     ):
         return True
     if isinstance(cfg, dict) and (
-        cfg.get('battery') or camera_model_has_battery(cfg.get('model'))
+        cfg.get('battery')
+        or camera_payload_has_battery(cfg)
+        or camera_model_has_battery(cfg.get('model'))
     ):
         return True
     if node is not None:
         if str(getattr(node, 'id', '') or '').endswith('_B'):
             return True
         node_cfg = getattr(node, 'cfg', None) or {}
-        if node_cfg.get('battery') or camera_model_has_battery(node_cfg.get('model')):
+        if (
+            node_cfg.get('battery')
+            or camera_payload_has_battery(node_cfg)
+            or camera_model_has_battery(node_cfg.get('model'))
+        ):
             return True
         if dev is None:
             dev = getattr(node, 'dev', None)
@@ -604,9 +783,13 @@ def camera_has_battery_signal(dev=None, cfg=None, node=None, snapshot=None):
     return False
 
 
-def camera_classified_wired(dev=None, cfg=None, node=None, snapshot=None):
+def camera_classified_wired(
+    dev=None, cfg=None, node=None, snapshot=None, discovery=None
+):
     """True only when the camera has a known non-battery model."""
-    if camera_has_battery_signal(dev=dev, cfg=cfg, node=node, snapshot=snapshot):
+    if camera_has_battery_signal(
+        dev=dev, cfg=cfg, node=node, snapshot=snapshot, discovery=discovery
+    ):
         return False
     return bool(camera_model_from(dev=dev, cfg=cfg, node=node, snapshot=snapshot))
 
@@ -614,12 +797,5 @@ def camera_classified_wired(dev=None, cfg=None, node=None, snapshot=None):
 def camera_nodedef_id(dev=None, cfg=None, has_battery=None):
     """Select SmartCamera_N vs SmartCamera_B nodedef id."""
     if has_battery is None:
-        if dev is not None:
-            has_battery = dev_has_battery(dev)
-        elif cfg is not None:
-            has_battery = bool(cfg.get('battery'))
-            if not has_battery:
-                has_battery = camera_model_has_battery(cfg.get('model'))
-        else:
-            has_battery = False
+        has_battery = camera_has_battery_signal(dev=dev, cfg=cfg)
     return 'SmartCamera_B' if has_battery else 'SmartCamera_N'

@@ -1,4 +1,4 @@
-"""Tests for ignore_battery_cameras skip, keep, and purge behavior."""
+"""Tests for ignore_battery_cameras: keep nodes, skip polling."""
 from __future__ import annotations
 
 import asyncio
@@ -116,6 +116,31 @@ def test_battery_and_unknown_cameras_skipped_when_ignore_on():
     ) is True
 
 
+def test_c402_skipped_from_model_fallback_and_discovery_power():
+    ctrl = _controller(ignore_battery_cameras=True)
+    assert ctrl.should_ignore_camera(dev=_Cam('C402')) is True
+    assert ctrl.should_ignore_camera(
+        cfg={'type': 'DeviceType.Camera', 'model': 'C402'}
+    ) is True
+    future = _Cam('FUTURECAM', host='192.168.1.141')
+    future.mac = '58d812348b7d'
+    ctrl._on_discovered_raw({
+        'meta': {'ip': future.host, 'port': 20004},
+        'discovery_response': {
+            'result': {
+                'device_model': 'FUTURECAM',
+                'mac': future.mac,
+                'ip': future.host,
+                'power': 'BATTERY',
+                'battery_percent': 64,
+            }
+        },
+    })
+    assert ctrl.should_ignore_camera(dev=future) is True
+    assert ctrl.should_ignore_camera(dev=_Cam('C211')) is False
+    assert ctrl.should_ignore_camera(dev=_Cam('C560WS')) is False
+
+
 def test_wired_camera_and_plug_kept_when_ignore_on():
     ctrl = _controller(ignore_battery_cameras=True)
     assert ctrl.should_ignore_camera(dev=_Cam('C260')) is False
@@ -208,8 +233,10 @@ def test_discover_add_device_notes_ip_then_skips_ignored_camera():
     ctrl.is_unsupported_discovered_type = MagicMock(return_value=False)
     ctrl._note_camera_udp_host = AsyncMock(return_value=True)
     dev = _Cam('C675D', host='192.168.1.144')
-    assert _run(ctrl.discover_add_device(dev)) is False
+    ctrl._keep_unpolled_camera = MagicMock(return_value=True)
+    assert _run(ctrl.discover_add_device(dev)) is True
     ctrl._note_camera_udp_host.assert_awaited_once_with(dev)
+    ctrl._keep_unpolled_camera.assert_called_once_with(dev)
     ctrl._close_device_quietly.assert_awaited_once_with(dev)
     assert ctrl._discover_batch == []
 
@@ -250,14 +277,17 @@ def test_update_dev_polls_wired_camera_when_ignore_on():
     dev.update.assert_awaited_once()
 
 
-def test_discover_add_device_closes_ignored_camera():
+def test_discover_add_device_keeps_battery_camera_without_polling():
     ctrl = _controller(ignore_battery_cameras=True)
     _bind(ctrl, 'discover_add_device', 'is_unsupported_discovered_type')
     ctrl._discover_batch = []
     ctrl._close_device_quietly = AsyncMock()
     ctrl.is_unsupported_discovered_type = MagicMock(return_value=False)
+    ctrl._keep_unpolled_camera = MagicMock(return_value=True)
+    ctrl._note_camera_udp_host = AsyncMock(return_value=True)
     dev = _Cam('C675D')
-    assert _run(ctrl.discover_add_device(dev)) is False
+    assert _run(ctrl.discover_add_device(dev)) is True
+    ctrl._keep_unpolled_camera.assert_called_once_with(dev)
     ctrl._close_device_quietly.assert_awaited_once_with(dev)
     assert ctrl._discover_batch == []
 
@@ -275,10 +305,11 @@ def test_discover_add_device_keeps_wired_camera():
 
 
 @patch('nodes.Controller.SmartCameraNode')
-def test_add_device_node_skips_battery_camera(MockCameraNode):
+def test_add_device_node_adds_battery_camera_without_live_dev(MockCameraNode):
     ctrl = _controller(ignore_battery_cameras=True)
     ctrl.address = 'kasacontroller'
     ctrl.add_node = MagicMock()
+    ctrl.save_cfg = MagicMock()
     _bind(
         ctrl,
         'add_device_node',
@@ -292,9 +323,10 @@ def test_add_device_node_skips_battery_camera(MockCameraNode):
         '_is_strip_parent_cfg',
         'smac',
     )
-    assert ctrl.add_device_node(dev=_Cam('C675D')) is False
-    MockCameraNode.assert_not_called()
-    ctrl.add_node.assert_not_called()
+    ctrl.add_device_node(dev=_Cam('C675D'))
+    MockCameraNode.assert_called_once()
+    assert MockCameraNode.call_args[1]['dev'] is None
+    ctrl.add_node.assert_called_once()
 
 
 @patch('nodes.Controller.SmartPlugNode')
@@ -348,12 +380,19 @@ def test_cloud_roster_skips_battery_keeps_wired():
             'device_id': 'cam-unk',
             'mac': '112233445566',
         },
+        {
+            'alias': 'Pump 2',
+            'device_model': 'C402',
+            'device_type': 'SMART.IPCAMERA',
+            'device_id': 'cam-c402',
+            'mac': '58D812348B7D',
+        },
     ])
     models = [snap.get('model') for snap in ctrl._deferred_hub_cameras]
-    assert models == ['C260']
+    assert models == ['C675D', 'C260', None, 'C402']
 
 
-def test_hub_missing_lan_host_skips_ignored_battery_camera():
+def test_hub_missing_lan_host_includes_unpolled_battery_camera():
     ctrl = _controller(ignore_battery_cameras=True)
     battery = SimpleNamespace(
         id='SmartCamera_B',
@@ -391,10 +430,13 @@ def test_hub_missing_lan_host_skips_ignored_battery_camera():
     ctrl.poly.getNodes.return_value = list(nodes)
     ctrl.poly.getNode.side_effect = lambda addr: nodes.get(addr)
     missing = ctrl.hub_deferred_cameras_missing_lan_host()
-    assert [node.address for node in missing] == [wired.address]
+    assert [node.address for node in missing] == [
+        battery.address,
+        wired.address,
+    ]
 
 
-def test_purge_removes_battery_and_unknown_keeps_wired_and_plug():
+def test_purge_keeps_battery_camera_nodes_and_cfg():
     ctrl = _controller(ignore_battery_cameras=True)
     battery = SimpleNamespace(
         id='SmartCamera_B',
@@ -463,17 +505,5 @@ def test_purge_removes_battery_and_unknown_keeps_wired_and_plug():
         }),
     }
     ctrl._purge_ignored_battery_cameras()
-    removed = {
-        call.args[0] for call in ctrl.remove_device_node.call_args_list
-    }
-    assert 'aca7f1dad82b' in removed
-    assert '112233445566' in removed
-    assert '78205129ef61' not in removed
-    assert 'aabbccddeeff' not in removed
-    deleted = [
-        call.args[0] for call in ctrl.delete_cfg.call_args_list
-    ]
-    assert any(
-        isinstance(cfg, dict) and cfg.get('address') == 'ccddeeff0011'
-        for cfg in deleted
-    )
+    ctrl.remove_device_node.assert_not_called()
+    ctrl.delete_cfg.assert_not_called()

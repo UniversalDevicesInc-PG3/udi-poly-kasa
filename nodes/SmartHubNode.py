@@ -4,7 +4,11 @@
 import asyncio
 
 from udi_interface import LOGGER
-from camera_helpers import camera_model_has_battery
+from camera_helpers import (
+    camera_model_has_battery,
+    camera_payload_has_battery,
+    camera_power_source,
+)
 from node_funcs import get_valid_node_address, get_valid_node_name
 from nodes import SmartDeviceNode
 
@@ -118,8 +122,6 @@ class SmartHubNode(SmartDeviceNode):
         )
         pending_adds = []
         for snap in snapshots:
-            if self.controller.should_ignore_camera(snapshot=snap, cfg=snap):
-                continue
             mac = snap.get('mac')
             naddress = get_valid_node_address(mac) if mac else None
             if naddress:
@@ -164,8 +166,16 @@ class SmartHubNode(SmartDeviceNode):
                     'hub_deferred': True,
                     'device_id': snap.get('device_id'),
                 }
-                if snap.get('battery') or camera_model_has_battery(snap.get('model')):
+                source = camera_power_source(snapshot=snap)
+                if (
+                    snap.get('battery')
+                    or source
+                    or camera_payload_has_battery(snap)
+                    or camera_model_has_battery(snap.get('model'))
+                ):
                     placeholder_cfg['battery'] = True
+                if source:
+                    placeholder_cfg['power'] = source
                 placeholder_cfg['name'] = self.controller._preferred_hub_camera_name(
                     cfg=placeholder_cfg,
                     address=naddress,
@@ -208,8 +218,6 @@ class SmartHubNode(SmartDeviceNode):
         child_nodes = []
         for pnum in range(len(children)):
             child_dev = children[pnum]
-            if self.controller.should_ignore_camera(dev=child_dev):
-                continue
             naddress = get_valid_node_address(child_dev.mac)
             nname = getattr(child_dev, 'alias', None) or f'Camera {pnum + 1}'
             LOGGER.info(

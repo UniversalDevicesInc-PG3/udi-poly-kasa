@@ -95,3 +95,6 @@ python-kasa-broken-backup/
 ISSUES.txt
 
 /python-kasa-h500-wip.bundle
+
+# Local Cursor agent rules; keep release trees clean.
+.cursor/

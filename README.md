@@ -59,7 +59,7 @@ Note: there is currently a bug in PG3 so renames during long poll may not persis
 
 #### ignore_battery_cameras
 
-This defaults to **true**. While it is on, the plugin skips discover, add, restore, and poll for battery/solar cameras, and for cameras whose model is not yet known. Wired cameras, hubs, plugs, switches, and bulbs keep working. Existing battery camera nodes are removed. Set **`ignore_battery_cameras`** to **false** and run **Discover** to add battery cameras again. See **CONFIG.md**.
+This defaults to **true**. While it is on, the plugin still discovers battery/solar cameras and cameras whose model is not yet known, keeps their IoX nodes, and lists them on **Known Kasa Devices**. It does not log in or poll those cameras. Classification uses the camera's reported power when discovery or the hub provides it, with a model list as fallback. Wired cameras, hubs, plugs, switches, and bulbs keep working. Set **`ignore_battery_cameras`** to **false** to poll battery cameras again. See **CONFIG.md**.
 
 #### TPAP / nested python-kasa (3.3.31+)
 
@@ -103,8 +103,9 @@ Tapo cameras appear as IoX nodes with **Camera State** (privacy lens on/off), **
 
 - **Standalone cameras** on your LAN are added as top-level nodes.
 - **Hub-paired cameras** (e.g. on an H500) are added as children under the hub node (each camera keeps its own MAC as the IoX address). If the same camera is visible both ways, the plugin keeps the hub-child node and removes the duplicate standalone node.
-- **Wired cameras** such as C200 and C260 stay in the plugin while **`ignore_battery_cameras`** is true (the default).
-- **Solar / battery cameras** are ignored by default so polling does not drain them. Set **`ignore_battery_cameras`** to **false** and run **Discover** to add them. When they are included, sleeping cameras may show disconnected while offline; they reconnect when they wake.
+- **Wired cameras** such as C200, C211, C260, and C560WS stay in the plugin while **`ignore_battery_cameras`** is true (the default).
+- **Solar / battery cameras** are not polled by default so polling does not drain them. The plugin still discovers them, keeps their IoX nodes, and lists them on **Known Kasa Devices**. It treats a camera as battery/solar when discovery or the hub reports battery power, or when the model is a known battery camera such as C402 or C425. Set **`ignore_battery_cameras`** to **false** to poll them. Sleeping cameras may show disconnected while offline.
+- The configuration page **Known Kasa Devices** table lists each device **Model** and **Power** (`Hardwired`, `Battery`, or `Solar`), including battery cameras that are not being polled. A strip outlet **Model** is `Socket <n> for <parent>` instead of `Socket for HS300(US)`.
 
 IoX cannot display video streams. To view RTSP locally, use the Tapo app's **Camera Account** credentials (Advanced Settings) with an external player (VLC, Frigate, etc.). The plugin uses your TP-Link cloud **user** / **password** for device control.
 
@@ -152,7 +153,7 @@ Non-dimmable plugs and strip outlets report **State** as On/Off (not a percentag
 
 **On** and **Off** on a strip outlet (KP400, HS300, and similar) control only that outlet. **On** and **Off** on the parent strip node apply to every outlet.
 
-Discover can report an HS300 as a plug. The plugin converts that device to a strip parent on the same connection Discover already opened, then updates it before reading outlet data, so the strip can connect on startup. A restart also clears a leftover **Configuration handlers did not finish loading** notice once configuration has loaded and Discover has run.
+Discover can report an HS300 as a plug. The plugin converts that device to a strip parent on the same connection Discover already opened, then updates it before reading outlet data, so the strip can connect on startup. A restart also clears a leftover **Configuration handlers did not finish loading** notice once configuration has loaded and Discover has run. On eisy-ui, a first install now finishes custom-parameter defaults on the first start so Discover can run.
 
 ## Kasa Controller
 

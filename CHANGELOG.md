@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.5.0] - 2027-01-01
+
+### Added
+
+- **Known Kasa Devices** now shows **Model** and **Power** (`Hardwired`,
+  `Battery`, or `Solar`) from saved or discovered device data. The table does
+  not poll a camera just to fill those columns.
+- **Known Kasa Devices** **Model** for a strip outlet shows
+  `Socket <n> for <parent>` instead of `Socket for HS300(US)`.
+  **Bersaglio eisy** (`6c5ab06d8c1602`) is listed as
+  `Socket 2 for 6c5ab06d8c16`.
+- Battery/solar cameras stay in IoX and on **Known Kasa Devices** while
+  **`ignore_battery_cameras`** is true. The plugin still discovers them and
+  reads model and power from UDP discovery or the hub, but it does not log in
+  or poll them.
+
+### Fixed
+
+- **Battery cameras are classified from Tapo power fields**, not only a model
+  list. UDP discovery and hub child lists can report `power` / `power_mode`
+  (`BATTERY` or `SOLAR`) and `battery_percent` without logging in. C402 and
+  other missing battery models (`C401`, `C403`, `C410`) are also on the
+  fallback list used when the cloud roster has only a model. Wired cameras
+  such as C211 and C560WS stay polled while **`ignore_battery_cameras`**
+  is true.
+
+- **eisy-ui startup no longer stalls on custom parameters.** eisy-ui saves a
+  custom-parameter write and does not send the document back. The plugin used
+  to write one missing default and wait for that echo, so configuration never
+  finished, Discover was skipped, and later **Kasa devices** add or long poll
+  failed with missing `change_node_names` / `auto_discover`. On eisy-ui the
+  plugin now seeds every missing default and continues in the same pass.
+
 ## [3.4.0] - 2026-12-27
 
 ### Changed
